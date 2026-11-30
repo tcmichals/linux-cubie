@@ -62,6 +62,7 @@ struct etnaviv_iommu_global {
 			u64 *pta_cpu;
 			dma_addr_t pta_dma;
 			DECLARE_BITMAP(pta_alloc, ETNAVIV_PTA_ENTRIES);
+			bool is_pdmode;
 		} v2;
 	};
 };

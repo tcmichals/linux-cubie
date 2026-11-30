@@ -287,6 +287,7 @@ struct sunxi_sramc_variant {
 	int num_emac_clocks;
 	bool has_ldo_ctrl;
 	bool has_ths_offset;
+	bool has_npu_sram;
 };
 
 static const struct sunxi_sramc_variant sun4i_a10_sramc_variant = {
@@ -315,7 +316,14 @@ static const struct sunxi_sramc_variant sun55i_a523_sramc_variant = {
 	.num_emac_clocks = 2,
 };
 
+static const struct sunxi_sramc_variant sun60i_a733_sramc_variant = {
+	.num_emac_clocks = 2,
+	.has_npu_sram = true,
+};
+
 #define SUNXI_SRAM_THS_OFFSET_REG	0x0
+#define SUNXI_SRAM_CTRL_REG1		0x8
+#define SUNXI_SRAM_NPU_MAP_BIT		BIT(1)
 #define SUNXI_SRAM_EMAC_CLOCK_REG	0x30
 #define SUNXI_SYS_LDO_CTRL_REG		0x150
 
@@ -382,6 +390,20 @@ static int __init sunxi_sram_probe(struct platform_device *pdev)
 	if (IS_ERR(base))
 		return PTR_ERR(base);
 
+	/*
+	 * On A733 (sun60i), SYSCTRL+0x08 bit 1 switches the 512 KB shared
+	 * NPU VIP SRAM between CPU/E902 (1, hardware reset default) and NPU
+	 * (0). Map it to the NPU by default so Vivante NN Core streamers can
+	 * access VIP SRAM (matching vendor boot0/5.15 behavior).
+	 */
+	if (variant->has_npu_sram) {
+		u32 val = readl(base + SUNXI_SRAM_CTRL_REG1);
+
+		if (val & SUNXI_SRAM_NPU_MAP_BIT)
+			writel(val & ~SUNXI_SRAM_NPU_MAP_BIT,
+			       base + SUNXI_SRAM_CTRL_REG1);
+	}
+
 	if (variant->num_emac_clocks || variant->has_ldo_ctrl) {
 		regmap = devm_regmap_init_mmio(dev, base, &sunxi_sram_regmap_config);
 		if (IS_ERR(regmap))
@@ -443,6 +465,10 @@ static const struct of_device_id sunxi_sram_dt_match[] = {
 	{
 		.compatible = "allwinner,sun55i-a523-system-control",
 		.data = &sun55i_a523_sramc_variant,
+	},
+	{
+		.compatible = "allwinner,sun60i-a733-system-control",
+		.data = &sun60i_a733_sramc_variant,
 	},
 	{ },
 };

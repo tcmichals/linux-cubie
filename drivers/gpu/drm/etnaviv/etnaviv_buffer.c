@@ -103,6 +103,25 @@ u16 etnaviv_buffer_init(struct etnaviv_gpu *gpu)
 	/* initialize buffer */
 	buffer->user_size = 0;
 
+	if (gpu->identity.model == 0x9000 && gpu->identity.revision >= 0x9100) {
+		u32 i, count = gpu->identity.nn_core_count ?
+			       gpu->identity.nn_core_count : 8;
+
+		CMD_LOAD_STATE(buffer, 0x0a28, 0x00000011);
+		CMD_LOAD_STATE(buffer, 0x384c, 0x00000002);
+		CMD_LOAD_STATE(buffer, 0x3848, 0x18010000);
+		for (i = 0; i < count; i++)
+			CMD_LOAD_STATE(buffer, 0x3954, 0x03010000 | i);
+		CMD_LOAD_STATE(buffer, 0x3884, 0x00020000);
+		CMD_SEM(buffer, SYNC_RECIPIENT_FE, SYNC_RECIPIENT_PE);
+		CMD_STALL(buffer, SYNC_RECIPIENT_FE, SYNC_RECIPIENT_PE);
+		CMD_LOAD_STATE(buffer, 0x08b0, 0x0000001f);
+		CMD_LOAD_STATE(buffer, VIVS_GL_SRAM_REMAP_ADDRESS, 0x00400000);
+		CMD_LOAD_STATE(buffer, VIVS_GL_SEMAPHORE_TOKEN, 0x30000701);
+		OUT(buffer, VIV_FE_STALL_HEADER_OP_STALL);
+		OUT(buffer, 0x30000701);
+	}
+
 	/* Queue in PPU flop reset */
 	if (etnaviv_flop_reset_ppu_require(&gpu->identity))
 		etnaviv_flop_reset_ppu_run(gpu);
@@ -175,10 +194,14 @@ void etnaviv_buffer_end(struct etnaviv_gpu *gpu)
 	u32 link_target, flush = 0;
 	bool has_blt = !!(gpu->identity.minor_features5 &
 			  chipMinorFeatures5_BLT_ENGINE);
+	bool is_vip_pdmode = gpu->identity.model == 0x9000 &&
+			     gpu->identity.revision >= 0x9100;
 
 	lockdep_assert_held(&gpu->lock);
 
-	if (gpu->exec_state == ETNA_PIPE_2D)
+	if (is_vip_pdmode)
+		flush = 0;
+	else if (gpu->exec_state == ETNA_PIPE_2D)
 		flush = VIVS_GL_FLUSH_CACHE_PE2D;
 	else if (gpu->exec_state == ETNA_PIPE_3D)
 		flush = VIVS_GL_FLUSH_CACHE_DEPTH |
@@ -283,7 +306,9 @@ void etnaviv_buffer_queue(struct etnaviv_gpu *gpu, u32 exec_state,
 	unsigned int waitlink_offset = buffer->user_size - 16;
 	u32 return_target, return_dwords;
 	u32 link_target, link_dwords;
-	bool switch_context = gpu->exec_state != exec_state;
+	bool is_vip_pdmode = gpu->identity.model == 0x9000 &&
+			     gpu->identity.revision >= 0x9100;
+	bool switch_context = !is_vip_pdmode && (gpu->exec_state != exec_state);
 	bool switch_mmu_context = gpu->mmu_context != mmu_context;
 	unsigned int new_flush_seq = READ_ONCE(mmu_context->flush_seq);
 	bool need_flush = switch_mmu_context || gpu->flush_seq != new_flush_seq;
@@ -291,6 +316,9 @@ void etnaviv_buffer_queue(struct etnaviv_gpu *gpu, u32 exec_state,
 			  chipMinorFeatures5_BLT_ENGINE);
 
 	lockdep_assert_held(&gpu->lock);
+
+	if (is_vip_pdmode)
+		gpu->exec_state = exec_state;
 
 	if (drm_debug_enabled(DRM_UT_DRIVER))
 		etnaviv_buffer_dump(gpu, buffer, 0, 0x50);
@@ -323,7 +351,8 @@ void etnaviv_buffer_queue(struct etnaviv_gpu *gpu, u32 exec_state,
 			extra_dwords += 4;
 
 		/* PTA load command */
-		if (switch_mmu_context && gpu->sec_mode == ETNA_SEC_KERNEL)
+		if (switch_mmu_context && gpu->sec_mode == ETNA_SEC_KERNEL &&
+		    !is_vip_pdmode)
 			extra_dwords += 1;
 
 		target = etnaviv_buffer_reserve(gpu, buffer, extra_dwords);
@@ -355,8 +384,7 @@ void etnaviv_buffer_queue(struct etnaviv_gpu *gpu, u32 exec_state,
 
 				if (switch_mmu_context &&
 				    gpu->sec_mode == ETNA_SEC_KERNEL &&
-				    !(gpu->identity.model == 0x9000 &&
-				      gpu->identity.revision >= 0x9100)) {
+				    !is_vip_pdmode) {
 					unsigned short id =
 						etnaviv_iommuv2_get_pta_id(gpu->mmu_context);
 					CMD_LOAD_STATE(buffer,
@@ -366,16 +394,23 @@ void etnaviv_buffer_queue(struct etnaviv_gpu *gpu, u32 exec_state,
 
 				if (gpu->sec_mode == ETNA_SEC_NONE)
 					flush |= etnaviv_iommuv2_get_mtlb_addr(gpu->mmu_context);
-				else if (gpu->identity.model == 0x9000 &&
-					 gpu->identity.revision >= 0x9100)
+				else if (is_vip_pdmode)
 					flush = 0xffffff7f;
 
 				CMD_LOAD_STATE(buffer, VIVS_MMUv2_CONFIGURATION,
 					       flush);
-				CMD_SEM(buffer, SYNC_RECIPIENT_FE,
-					SYNC_RECIPIENT_PE);
-				CMD_STALL(buffer, SYNC_RECIPIENT_FE,
-					SYNC_RECIPIENT_PE);
+				if (is_vip_pdmode) {
+					CMD_LOAD_STATE(buffer,
+						       VIVS_GL_SEMAPHORE_TOKEN,
+						       0x30000701);
+					OUT(buffer, VIV_FE_STALL_HEADER_OP_STALL);
+					OUT(buffer, 0x30000701);
+				} else {
+					CMD_SEM(buffer, SYNC_RECIPIENT_FE,
+						SYNC_RECIPIENT_PE);
+					CMD_STALL(buffer, SYNC_RECIPIENT_FE,
+						SYNC_RECIPIENT_PE);
+				}
 			}
 
 			gpu->flush_seq = new_flush_seq;
@@ -402,7 +437,7 @@ void etnaviv_buffer_queue(struct etnaviv_gpu *gpu, u32 exec_state,
 	 * We need at most 7 dwords in the return target: 2 cache flush +
 	 * 2 semaphore stall + 1 event + 1 wait + 1 link.
 	 */
-	return_dwords = 7;
+	return_dwords = is_vip_pdmode ? 5 : 7;
 
 	/*
 	 * When the BLT engine is present we need 6 more dwords in the return
@@ -419,25 +454,32 @@ void etnaviv_buffer_queue(struct etnaviv_gpu *gpu, u32 exec_state,
 	 * Append a cache flush, stall, event, wait and link pointing back to
 	 * the wait command to the ring buffer.
 	 */
-	if (gpu->exec_state == ETNA_PIPE_2D) {
-		CMD_LOAD_STATE(buffer, VIVS_GL_FLUSH_CACHE,
-				       VIVS_GL_FLUSH_CACHE_PE2D);
+	if (is_vip_pdmode) {
+		CMD_LOAD_STATE(buffer, VIVS_GL_SEMAPHORE_TOKEN,
+			       0x30000701);
+		OUT(buffer, VIV_FE_STALL_HEADER_OP_STALL);
+		OUT(buffer, 0x30000701);
 	} else {
-		CMD_LOAD_STATE(buffer, VIVS_GL_FLUSH_CACHE,
-				       VIVS_GL_FLUSH_CACHE_DEPTH |
-				       VIVS_GL_FLUSH_CACHE_COLOR |
-				       VIVS_GL_FLUSH_CACHE_SHADER_L1);
-		if (has_blt) {
-			CMD_LOAD_STATE(buffer, VIVS_BLT_ENABLE, 0x1);
-			CMD_LOAD_STATE(buffer, VIVS_BLT_SET_COMMAND, 0x1);
-			CMD_LOAD_STATE(buffer, VIVS_BLT_ENABLE, 0x0);
+		if (gpu->exec_state == ETNA_PIPE_2D) {
+			CMD_LOAD_STATE(buffer, VIVS_GL_FLUSH_CACHE,
+					       VIVS_GL_FLUSH_CACHE_PE2D);
 		} else {
-			CMD_LOAD_STATE(buffer, VIVS_TS_FLUSH_CACHE,
-					       VIVS_TS_FLUSH_CACHE_FLUSH);
+			CMD_LOAD_STATE(buffer, VIVS_GL_FLUSH_CACHE,
+					       VIVS_GL_FLUSH_CACHE_DEPTH |
+					       VIVS_GL_FLUSH_CACHE_COLOR |
+					       VIVS_GL_FLUSH_CACHE_SHADER_L1);
+			if (has_blt) {
+				CMD_LOAD_STATE(buffer, VIVS_BLT_ENABLE, 0x1);
+				CMD_LOAD_STATE(buffer, VIVS_BLT_SET_COMMAND, 0x1);
+				CMD_LOAD_STATE(buffer, VIVS_BLT_ENABLE, 0x0);
+			} else {
+				CMD_LOAD_STATE(buffer, VIVS_TS_FLUSH_CACHE,
+						       VIVS_TS_FLUSH_CACHE_FLUSH);
+			}
 		}
+		CMD_SEM(buffer, SYNC_RECIPIENT_FE, SYNC_RECIPIENT_PE);
+		CMD_STALL(buffer, SYNC_RECIPIENT_FE, SYNC_RECIPIENT_PE);
 	}
-	CMD_SEM(buffer, SYNC_RECIPIENT_FE, SYNC_RECIPIENT_PE);
-	CMD_STALL(buffer, SYNC_RECIPIENT_FE, SYNC_RECIPIENT_PE);
 
 	if (has_blt) {
 		CMD_LOAD_STATE(buffer, VIVS_BLT_ENABLE, 0x1);
