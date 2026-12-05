@@ -494,6 +494,8 @@ sun55i_a523_csi_bridge_configure(struct sun6i_csi_device *csi_dev,
 {
 	struct sun55i_a523_csi *a523 = csi_dev->priv;
 	unsigned int width, height;
+	unsigned int isp_id;
+	u32 pixelformat;
 	u32 mbus_code;
 
 	if (source != &csi_dev->bridge.source_mipi_csi2) {
@@ -503,6 +505,7 @@ sun55i_a523_csi_bridge_configure(struct sun6i_csi_device *csi_dev,
 
 	sun6i_csi_bridge_dimensions(csi_dev, &width, &height);
 	sun6i_csi_bridge_format(csi_dev, &mbus_code, NULL);
+	sun6i_csi_capture_format(csi_dev, &pixelformat, NULL);
 	switch (mbus_code) {
 	case MEDIA_BUS_FMT_SBGGR10_1X10:
 	case MEDIA_BUS_FMT_SGBRG10_1X10:
@@ -516,10 +519,18 @@ sun55i_a523_csi_bridge_configure(struct sun6i_csi_device *csi_dev,
 		return;
 	}
 
-	/* Route parser_id ch0 -> ISP[dma_id] in0 -> VIPP[dma_id] -> DMA[dma_id]. */
+	/*
+	 * ISP0 (0x05900000) is the real hardware ISP 602 (requires CLK_ISP).
+	 * ISP1..ISP3 are direct RAW bypass channels in CSIC TOP, so RAW capture
+	 * uses ISP[dma_id + 1] (ISP1 for BK0, ISP2 for BK1) and stays decoupled
+	 * from sun60i-isp clock gating.
+	 */
+	isp_id = (pixelformat == V4L2_PIX_FMT_NV12) ? 0 : (a523->dma_id + 1);
+
+	/* Route parser_id ch0 -> ISP[isp_id] in0 -> VIPP[dma_id] -> DMA[dma_id]. */
 	writel(a523->parser_id * 4,
-	       a523->top_base + SUN55I_A523_CSI_TOP_ISP0_IN0 + a523->dma_id * 0x10);
-	writel(a523->dma_id * 4,
+	       a523->top_base + SUN55I_A523_CSI_TOP_ISP0_IN0 + isp_id * 0x10);
+	writel(isp_id * 4,
 	       a523->top_base + SUN55I_A523_CSI_TOP_VIPP0_IN + a523->dma_id * 4);
 
 	/* Progressive RAW input on MCSI channel 0. */

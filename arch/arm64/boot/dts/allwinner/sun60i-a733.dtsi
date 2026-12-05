@@ -1056,12 +1056,12 @@
 
 		csi1: csi@5831000 {
 			compatible = "allwinner,sun55i-a523-csi";
-			reg = <0x05800800 0x200>,
+			reg = <0x05831000 0x1000>,
+			      <0x05800800 0x200>,
 			      <0x05820000 0x1000>,
-			      <0x05831000 0x1000>,
 			      <0x05800000 0x800>,
 			      <0x05910400 0x100>;
-			reg-names = "top", "parser", "dma", "ccu", "vipp";
+			reg-names = "dma", "top", "parser", "ccu", "vipp";
 
 			interrupts = <GIC_SPI 118 IRQ_TYPE_LEVEL_HIGH>;
 			power-domains = <&pck600 PD_VI>;
