@@ -411,10 +411,11 @@ static int cedrus_enc_h265_buffer_setup(struct cedrus_context *cedrus_ctx,
 					struct cedrus_buffer *cedrus_buffer)
 {
 	struct device *dev = cedrus_ctx->proc->dev->dev;
-	struct cedrus_enc_h265_context *h265_ctx = cedrus_ctx->engine_ctx;
 	struct cedrus_enc_h265_buffer *h265_buf = cedrus_buffer->engine_buffer;
-	unsigned int width_aligned = h265_ctx->width_mbs * 16;
-	unsigned int height_aligned = h265_ctx->height_mbs * 16;
+	struct v4l2_pix_format *pix_format =
+		&cedrus_ctx->v4l2.format_picture.fmt.pix;
+	unsigned int width_aligned = ALIGN(pix_format->width, 16);
+	unsigned int height_aligned = ALIGN(pix_format->height, 16);
 
 	h265_buf->rec_luma_size =
 		ALIGN(width_aligned * height_aligned + SZ_8K, SZ_4K);
