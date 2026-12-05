@@ -321,9 +321,19 @@ static int sun55i_a523_mipi_dphy_probe(struct platform_device *pdev)
 	if (IS_ERR(dphy->regs))
 		return PTR_ERR(dphy->regs);
 
-	base = devm_platform_ioremap_resource_byname(pdev, "combo-top");
-	if (IS_ERR(base))
-		return PTR_ERR(base);
+	/*
+	 * combo-top (0x05810000) is shared across DPHY0/1/2 on A523/A733, so
+	 * map without an exclusive request_mem_region() to avoid -EBUSY when
+	 * multiple MIPI CSI-2 cameras are active concurrently.
+	 */
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "combo-top");
+	if (!res)
+		return dev_err_probe(&pdev->dev, -EINVAL,
+				     "missing combo-top resource\n");
+
+	base = devm_ioremap(&pdev->dev, res->start, resource_size(res));
+	if (!base)
+		return -ENOMEM;
 
 	dphy->top_regs = devm_regmap_init_mmio(
 		&pdev->dev, base, &sun55i_a523_mipi_dphy_top_regmap_config);

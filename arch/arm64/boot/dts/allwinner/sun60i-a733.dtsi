@@ -395,10 +395,34 @@
 			thermal-sensors = <&ths 2>;
 
 			trips {
+				npu_threshold: trip-passive-70 {
+					temperature = <70000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				npu_hot: trip-passive-90 {
+					temperature = <90000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
 				npu_crit: trip-critical-110 {
 					temperature = <110000>;
 					hysteresis = <2000>;
 					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&npu_threshold>;
+					cooling-device = <&npu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+
+				map1 {
+					trip = <&npu_hot>;
+					cooling-device = <&npu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 			};
 		};
@@ -535,6 +559,14 @@
 				function = "twi4";
 				allwinner,pinmux = <2>;
 				bias-pull-up;
+			};
+
+			mipi0_pins: mipi0-pins {
+				pins = "PK0", "PK1", "PK2", "PK3", "PK4",
+				       "PK5", "PK6", "PK7", "PK8", "PK9";
+				function = "mcsia";
+				allwinner,pinmux = <2>;
+				drive-strength = <10>;
 			};
 
 			mipi1_pins: mipi1-pins {
@@ -898,6 +930,40 @@
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
+		};
+
+		dphy0: phy@5810100 {
+			compatible = "allwinner,sun55i-a523-mipi-dphy";
+			reg = <0x05810100 0x100>,
+			      <0x05810000 0x100>;
+			reg-names = "phy", "combo-top";
+			#phy-cells = <0>;
+			power-domains = <&pck600 PD_VI>;
+			status = "disabled";
+		};
+
+		mipi0: csi@5811000 {
+			compatible = "allwinner,sun55i-a523-mipi-csi2";
+			reg = <0x05811000 0x400>;
+
+			phys = <&dphy0>;
+			phy-names = "dphy";
+			power-domains = <&pck600 PD_VI>;
+
+			status = "disabled";
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				mipi0_in: port@0 {
+					reg = <0>;
+				};
+
+				mipi0_out: port@1 {
+					reg = <1>;
+				};
+			};
 		};
 
 		dphy1: phy@5810200 {

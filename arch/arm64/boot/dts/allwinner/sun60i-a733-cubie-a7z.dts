@@ -222,6 +222,16 @@
 	};
 };
 
+&dphy0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mipi0_pins>;
+	status = "okay";
+};
+
+&mipi0 {
+	status = "okay";
+};
+
 &dphy1 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&mipi1_pins>;
