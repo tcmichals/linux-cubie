@@ -794,9 +794,15 @@ static void sun6i_mipi_csi2_remove(struct platform_device *platform_dev)
 	sun6i_mipi_csi2_resources_cleanup(csi2_dev);
 }
 
+/*
+ * A733 MIPI CSI-2 lane mapping:
+ * - Port 0 (MCSIA, 0x05811000, PK0..PK9):  4 native lanes -> 0, 1, 2, 3
+ * - Port 1 (MCSIB, 0x05811400, PK10..PK19): 4 native lanes -> 4, 5, 6, 7
+ * - Port 2 (MCSIC, 0x05811800, PK20..PK25): 2 native lanes -> 8, 9
+ */
 static const u8 sun55i_a523_mipi_csi2_lane_map[][4] = {
-	{ 0, 1, 4, 5 },
-	{ 4, 5, 0, 0 },
+	{ 0, 1, 2, 3 },
+	{ 4, 5, 6, 7 },
 	{ 8, 9, 12, 13 },
 	{ 12, 13, 0, 0 },
 };
@@ -869,7 +875,7 @@ sun55i_a523_mipi_csi2_configure(struct sun6i_mipi_csi2_device *csi2_dev)
 
 	if (!lanes_count ||
 	    lanes_count > ARRAY_SIZE(sun55i_a523_mipi_csi2_lane_map[0]) ||
-	    ((port_id == 1 || port_id == 3) && lanes_count > 2)) {
+	    (port_id == 3 && lanes_count > 2)) {
 		dev_err(csi2_dev->dev,
 			"invalid lane count %u for A523 MIPI CSI-2 port %d\n",
 			lanes_count, port_id);
