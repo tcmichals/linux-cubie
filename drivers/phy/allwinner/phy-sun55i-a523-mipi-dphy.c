@@ -3,6 +3,7 @@
  * Allwinner A523 MIPI CSI-2 receiver D-PHY
  */
 
+#include <linux/atomic.h>
 #include <linux/bitfield.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -90,9 +91,13 @@ struct sun55i_a523_mipi_dphy {
 	unsigned int id;
 };
 
+static atomic_t sun55i_a523_dphy_top_refcount = ATOMIC_INIT(0);
+
 static void
 sun55i_a523_mipi_dphy_top_power_on(struct sun55i_a523_mipi_dphy *dphy)
 {
+	if (atomic_inc_return(&sun55i_a523_dphy_top_refcount) > 1)
+		return;
         regmap_update_bits(dphy->top_regs, SUN55I_A523_DPHY_TOP_CTL_REG,
                            SUN55I_A523_DPHY_TOP_VREF_OP9,
                            FIELD_PREP(SUN55I_A523_DPHY_TOP_VREF_OP9, 0x2));
@@ -133,6 +138,8 @@ sun55i_a523_mipi_dphy_top_power_on(struct sun55i_a523_mipi_dphy *dphy)
 static void
 sun55i_a523_mipi_dphy_top_power_off(struct sun55i_a523_mipi_dphy *dphy)
 {
+	if (atomic_dec_return(&sun55i_a523_dphy_top_refcount) > 0)
+		return;
         regmap_update_bits(dphy->top_regs, SUN55I_A523_DPHY_TOP_CTL_REG,
                            SUN55I_A523_DPHY_TOP_RSTN, 0);
         regmap_update_bits(dphy->top_regs, SUN55I_A523_DPHY_TOP_CTL_REG,
@@ -155,11 +162,10 @@ static int sun55i_a523_mipi_dphy_configure(struct phy *phy,
 		return ret;
 
 	/*
-	 * A single A523 combo PHY handles up to two data lanes. Four-lane
-	 * operation combines adjacent PHY instances and requires additional
-	 * global link-mode programming.
+	 * A733 MCSIA/MCSIB combo PHYs support up to 4 data lanes natively
+	 * (LANEDT_EN[7:4] and LPDT_EN[11:8]).
 	 */
-	if (!config->lanes || config->lanes > 2)
+	if (!config->lanes || config->lanes > 4)
 		return -EINVAL;
 
 	dphy->config = *config;
