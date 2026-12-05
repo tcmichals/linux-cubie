@@ -3,6 +3,7 @@
  * Allwinner A523 CSI capture backend
  */
 
+#include <linux/atomic.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
@@ -37,7 +38,9 @@
 #define SUN55I_A523_CSI_CCU_POST0_CLK_EN	0x00c
 #define SUN55I_A523_CSI_CCU_POST1_CLK_EN	0x010
 #define SUN55I_A523_CSI_CCU_MCSI_BK0_CLK_EN	BIT(0)
+#define SUN55I_A523_CSI_CCU_MCSI_BK1_CLK_EN	BIT(1)
 #define SUN55I_A523_CSI_CCU_MCSI_VIPP0_CLK_EN	BIT(8)
+#define SUN55I_A523_CSI_CCU_MCSI_VIPP1_CLK_EN	BIT(9)
 #define SUN55I_A523_CSI_CCU_MCSI_POST_CLK_EN	BIT(16)
 
 #define SUN55I_A523_CSI_DMA_CH0_INT_EN		0x250
@@ -54,6 +57,9 @@ struct sun55i_a523_csi {
 	void __iomem		*parser_base;
 	void __iomem		*dma_base;
 	void __iomem		*vipp_base;
+
+	unsigned int		parser_id;
+	unsigned int		dma_id;
 
 	struct clk		*clock_bus;
 	struct clk		*clock_top;
@@ -119,6 +125,7 @@ sun55i_a523_csi_resources_setup(struct sun6i_csi_device *csi_dev,
 {
 	struct sun55i_a523_csi *a523;
 	struct device *dev = csi_dev->dev;
+	struct resource *res;
 	int ret;
 	int irq;
 
@@ -126,25 +133,40 @@ sun55i_a523_csi_resources_setup(struct sun6i_csi_device *csi_dev,
 	if (!a523)
 		return -ENOMEM;
 
-	a523->top_base =
-		devm_platform_ioremap_resource_byname(platform_dev, "top");
-	if (IS_ERR(a523->top_base))
-		return PTR_ERR(a523->top_base);
+	/* Shared CSIC top (0x05800800) and CCU (0x05800000) across CSI channels */
+	res = platform_get_resource_byname(platform_dev, IORESOURCE_MEM, "top");
+	if (!res)
+		return dev_err_probe(dev, -EINVAL, "missing top resource\n");
+	a523->top_base = devm_ioremap(dev, res->start, resource_size(res));
+	if (!a523->top_base)
+		return -ENOMEM;
 
+	res = platform_get_resource_byname(platform_dev, IORESOURCE_MEM, "parser");
+	if (!res)
+		return dev_err_probe(dev, -EINVAL, "missing parser resource\n");
+	a523->parser_id = (res->start >= 0x05820000) ?
+			  ((res->start - 0x05820000) / 0x1000) : 1;
 	a523->parser_base =
 		devm_platform_ioremap_resource_byname(platform_dev, "parser");
 	if (IS_ERR(a523->parser_base))
 		return PTR_ERR(a523->parser_base);
 
+	res = platform_get_resource_byname(platform_dev, IORESOURCE_MEM, "dma");
+	if (!res)
+		return dev_err_probe(dev, -EINVAL, "missing dma resource\n");
+	a523->dma_id = (res->start >= 0x05830000) ?
+		       ((res->start - 0x05830000) / 0x1000) : 0;
 	a523->dma_base =
 		devm_platform_ioremap_resource_byname(platform_dev, "dma");
 	if (IS_ERR(a523->dma_base))
 		return PTR_ERR(a523->dma_base);
 
-	a523->ccu_base =
-		devm_platform_ioremap_resource_byname(platform_dev, "ccu");
-	if (IS_ERR(a523->ccu_base))
-		return PTR_ERR(a523->ccu_base);
+	res = platform_get_resource_byname(platform_dev, IORESOURCE_MEM, "ccu");
+	if (!res)
+		return dev_err_probe(dev, -EINVAL, "missing ccu resource\n");
+	a523->ccu_base = devm_ioremap(dev, res->start, resource_size(res));
+	if (!a523->ccu_base)
+		return -ENOMEM;
 
 	/* VIPP is optional; used for online scaler/bypass in YUV pipelines */
 	a523->vipp_base =
@@ -191,6 +213,9 @@ sun55i_a523_csi_resources_cleanup(struct sun6i_csi_device *csi_dev)
 {
 }
 
+static atomic_t sun55i_a523_csi_ccu_refcount = ATOMIC_INIT(0);
+static atomic_t sun55i_a523_csi_top_refcount = ATOMIC_INIT(0);
+
 static int
 sun55i_a523_csi_runtime_resume(struct sun6i_csi_device *csi_dev)
 {
@@ -229,6 +254,9 @@ sun55i_a523_csi_runtime_resume(struct sun6i_csi_device *csi_dev)
 	 */
 	usleep_range(100, 120);
 
+	if (atomic_inc_return(&sun55i_a523_csi_ccu_refcount) > 1)
+		return 0;
+
 	value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
 	value |= SUN55I_A523_CSI_CCU_CLK_GATING_DISABLE |
 		 SUN55I_A523_CSI_CCU_MCSI_CLK_MODE |
@@ -246,13 +274,17 @@ sun55i_a523_csi_runtime_resume(struct sun6i_csi_device *csi_dev)
 
 	value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_POST0_CLK_EN);
 	value |= SUN55I_A523_CSI_CCU_MCSI_BK0_CLK_EN |
+		 SUN55I_A523_CSI_CCU_MCSI_BK1_CLK_EN |
 		 SUN55I_A523_CSI_CCU_MCSI_VIPP0_CLK_EN |
+		 SUN55I_A523_CSI_CCU_MCSI_VIPP1_CLK_EN |
 		 SUN55I_A523_CSI_CCU_MCSI_POST_CLK_EN;
 	writel(value, a523->ccu_base + SUN55I_A523_CSI_CCU_POST0_CLK_EN);
 
 	value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_POST1_CLK_EN);
 	value |= SUN55I_A523_CSI_CCU_MCSI_BK0_CLK_EN |
+		 SUN55I_A523_CSI_CCU_MCSI_BK1_CLK_EN |
 		 SUN55I_A523_CSI_CCU_MCSI_VIPP0_CLK_EN |
+		 SUN55I_A523_CSI_CCU_MCSI_VIPP1_CLK_EN |
 		 SUN55I_A523_CSI_CCU_MCSI_POST_CLK_EN;
 	writel(value, a523->ccu_base + SUN55I_A523_CSI_CCU_POST1_CLK_EN);
 
@@ -289,40 +321,46 @@ sun55i_a523_csi_runtime_suspend(struct sun6i_csi_device *csi_dev)
 	struct sun55i_a523_csi *a523 = csi_dev->priv;
 	u32 value;
 
-	value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_PARSER_CLK_EN);
-	value &= ~(SUN55I_A523_CSI_CCU_MCSI_PARSER0_CLK_EN |
-		   SUN55I_A523_CSI_CCU_MCSI_PARSER1_CLK_EN |
-		   SUN55I_A523_CSI_CCU_MCSI_COMBO0_CLK_EN |
-		   SUN55I_A523_CSI_CCU_MCSI_COMBO1_CLK_EN |
-		   SUN55I_A523_CSI_CCU_MCSI_MIPI0_CLK_EN |
-		   SUN55I_A523_CSI_CCU_MCSI_MIPI1_CLK_EN);
-	writel(value, a523->ccu_base + SUN55I_A523_CSI_CCU_PARSER_CLK_EN);
+	if (atomic_dec_return(&sun55i_a523_csi_ccu_refcount) == 0) {
+		value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_PARSER_CLK_EN);
+		value &= ~(SUN55I_A523_CSI_CCU_MCSI_PARSER0_CLK_EN |
+			   SUN55I_A523_CSI_CCU_MCSI_PARSER1_CLK_EN |
+			   SUN55I_A523_CSI_CCU_MCSI_COMBO0_CLK_EN |
+			   SUN55I_A523_CSI_CCU_MCSI_COMBO1_CLK_EN |
+			   SUN55I_A523_CSI_CCU_MCSI_MIPI0_CLK_EN |
+			   SUN55I_A523_CSI_CCU_MCSI_MIPI1_CLK_EN);
+		writel(value, a523->ccu_base + SUN55I_A523_CSI_CCU_PARSER_CLK_EN);
 
-	value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_POST1_CLK_EN);
-	value &= ~(SUN55I_A523_CSI_CCU_MCSI_BK0_CLK_EN |
-		   SUN55I_A523_CSI_CCU_MCSI_VIPP0_CLK_EN |
-		   SUN55I_A523_CSI_CCU_MCSI_POST_CLK_EN);
-	writel(value, a523->ccu_base + SUN55I_A523_CSI_CCU_POST1_CLK_EN);
+		value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_POST1_CLK_EN);
+		value &= ~(SUN55I_A523_CSI_CCU_MCSI_BK0_CLK_EN |
+			   SUN55I_A523_CSI_CCU_MCSI_BK1_CLK_EN |
+			   SUN55I_A523_CSI_CCU_MCSI_VIPP0_CLK_EN |
+			   SUN55I_A523_CSI_CCU_MCSI_VIPP1_CLK_EN |
+			   SUN55I_A523_CSI_CCU_MCSI_POST_CLK_EN);
+		writel(value, a523->ccu_base + SUN55I_A523_CSI_CCU_POST1_CLK_EN);
 
-	value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_POST0_CLK_EN);
-	value &= ~(SUN55I_A523_CSI_CCU_MCSI_BK0_CLK_EN |
-		   SUN55I_A523_CSI_CCU_MCSI_VIPP0_CLK_EN |
-		   SUN55I_A523_CSI_CCU_MCSI_POST_CLK_EN);
-	writel(value, a523->ccu_base + SUN55I_A523_CSI_CCU_POST0_CLK_EN);
+		value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_POST0_CLK_EN);
+		value &= ~(SUN55I_A523_CSI_CCU_MCSI_BK0_CLK_EN |
+			   SUN55I_A523_CSI_CCU_MCSI_BK1_CLK_EN |
+			   SUN55I_A523_CSI_CCU_MCSI_VIPP0_CLK_EN |
+			   SUN55I_A523_CSI_CCU_MCSI_VIPP1_CLK_EN |
+			   SUN55I_A523_CSI_CCU_MCSI_POST_CLK_EN);
+		writel(value, a523->ccu_base + SUN55I_A523_CSI_CCU_POST0_CLK_EN);
 
-	value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_ISP_CLK_EN);
-	value &= ~(SUN55I_A523_CSI_CCU_MISP0_CLK_EN |
-		   SUN55I_A523_CSI_CCU_MISP0_BRIDGE_CLK_EN |
-		   SUN55I_A523_CSI_CCU_MISP0_F2S0_BRIDGE_CH_CLK_EN |
-		   SUN55I_A523_CSI_CCU_MISP0_S2F0_BRIDGE_CH_CLK_EN);
-	writel(value, a523->ccu_base + SUN55I_A523_CSI_CCU_ISP_CLK_EN);
+		value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_ISP_CLK_EN);
+		value &= ~(SUN55I_A523_CSI_CCU_MISP0_CLK_EN |
+			   SUN55I_A523_CSI_CCU_MISP0_BRIDGE_CLK_EN |
+			   SUN55I_A523_CSI_CCU_MISP0_F2S0_BRIDGE_CH_CLK_EN |
+			   SUN55I_A523_CSI_CCU_MISP0_S2F0_BRIDGE_CH_CLK_EN);
+		writel(value, a523->ccu_base + SUN55I_A523_CSI_CCU_ISP_CLK_EN);
 
-	value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
-	value &= ~(SUN55I_A523_CSI_CCU_MCSI_CLK_MODE |
-		   SUN55I_A523_CSI_CCU_MCSI_POST_CLK_MODE);
-	value |= SUN55I_A523_CSI_CCU_CLK_GATING_DISABLE;
-	writel(value, a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
-	readl(a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
+		value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
+		value &= ~(SUN55I_A523_CSI_CCU_MCSI_CLK_MODE |
+			   SUN55I_A523_CSI_CCU_MCSI_POST_CLK_MODE);
+		value |= SUN55I_A523_CSI_CCU_CLK_GATING_DISABLE;
+		writel(value, a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
+		readl(a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
+	}
 
 	clk_disable_unprepare(a523->clock_top);
 	clk_disable_unprepare(a523->clock_mbus);
@@ -478,10 +516,11 @@ sun55i_a523_csi_bridge_configure(struct sun6i_csi_device *csi_dev,
 		return;
 	}
 
-	/* CSI2 parser 1 channel 0 -> ISP0 input 0 -> VIPP0. */
-	writel(SUN55I_A523_CSI_TOP_PARSER1_CH0,
-	       a523->top_base + SUN55I_A523_CSI_TOP_ISP0_IN0);
-	writel(0, a523->top_base + SUN55I_A523_CSI_TOP_VIPP0_IN);
+	/* Route parser_id ch0 -> ISP[dma_id] in0 -> VIPP[dma_id] -> DMA[dma_id]. */
+	writel(a523->parser_id * 4,
+	       a523->top_base + SUN55I_A523_CSI_TOP_ISP0_IN0 + a523->dma_id * 0x10);
+	writel(a523->dma_id * 4,
+	       a523->top_base + SUN55I_A523_CSI_TOP_VIPP0_IN + a523->dma_id * 4);
 
 	/* Progressive RAW input on MCSI channel 0. */
 	writel(0, a523->parser_base + SUN55I_A523_CSI_PRS_MCSI_IF_CFG);
@@ -501,10 +540,12 @@ static void sun55i_a523_csi_bridge_enable(struct sun6i_csi_device *csi_dev)
 	sun6i_csi_capture_format(csi_dev, &pixelformat, NULL);
 
 	/* Enable CSI TOP module, ISP bridge, bridge channels 0, and max MBUS requests */
-	writel(SUN55I_A523_CSI_TOP_EN | SUN55I_A523_CSI_TOP_ISP_BRIDGE_EN |
-	       SUN55I_A523_CSI_TOP_ISP_F2S0_BRIDGE_EN | SUN55I_A523_CSI_TOP_ISP_S0F2_BRIDGE_EN,
-	       a523->top_base + SUN55I_A523_CSI_TOP_EN_REG);
-	writel(0x000f0f0f, a523->top_base + SUN55I_A523_CSI_TOP_MBUS_REQ_MAX);
+	if (atomic_inc_return(&sun55i_a523_csi_top_refcount) == 1) {
+		writel(SUN55I_A523_CSI_TOP_EN | SUN55I_A523_CSI_TOP_ISP_BRIDGE_EN |
+		       SUN55I_A523_CSI_TOP_ISP_F2S0_BRIDGE_EN | SUN55I_A523_CSI_TOP_ISP_S0F2_BRIDGE_EN,
+		       a523->top_base + SUN55I_A523_CSI_TOP_EN_REG);
+		writel(0x000f0f0f, a523->top_base + SUN55I_A523_CSI_TOP_MBUS_REQ_MAX);
+	}
 
 	value = readl(a523->dma_base + SUN55I_A523_CSI_DMA_TOP_EN);
 	value |= SUN55I_A523_CSI_DMA_EN;
@@ -553,7 +594,8 @@ static void sun55i_a523_csi_bridge_disable(struct sun6i_csi_device *csi_dev)
 	writel(0, a523->parser_base + SUN55I_A523_CSI_PRS_CAP);
 	writel(0, a523->parser_base + SUN55I_A523_CSI_PRS_EN);
 
-	writel(0, a523->top_base + SUN55I_A523_CSI_TOP_EN_REG);
+	if (atomic_dec_return(&sun55i_a523_csi_top_refcount) == 0)
+		writel(0, a523->top_base + SUN55I_A523_CSI_TOP_EN_REG);
 }
 
 static const struct sun6i_csi_hw_ops sun55i_a523_csi_hw_ops = {

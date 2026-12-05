@@ -246,6 +246,10 @@
 	status = "okay";
 };
 
+&csi1 {
+	status = "okay";
+};
+
 &isp {
 	status = "okay";
 };
