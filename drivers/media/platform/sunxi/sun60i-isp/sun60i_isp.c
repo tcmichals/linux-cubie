@@ -410,19 +410,23 @@ static void sun60i_isp_tdm_start(struct sun60i_isp_dev *isp)
 	       (line_words & TDM_RX_PKG_LINE_WORDS_MASK),
 	       isp->tdm_regs + TDM_RX_FIFO_DEPTH_REG(0));
 
-	/* Configure RX0 before pushing DMA buffer addresses */
+	/* Configure RX0 and enable RX0 before pushing DMA buffer addresses */
 	cfg0 = (TDM_INPUT_10BIT << TDM_RX_INPUT_BIT_SHIFT) |
 	       (bayer << TDM_RX_INPUT_FMT_SHIFT) |
 	       (TDM_DDRSIZE_512B << TDM_RX_MIN_DDR_SIZE_SHIFT) |
 	       ((TDM_OFFLINE_BUF_NUM - 1) << TDM_RX_BUF_NUM_SHIFT) |
 	       TDM_RX_PKG_EN | TDM_RX_TX_EN;
-	writel(cfg0, isp->tdm_regs + TDM_RX_CFG0_REG(0));
+	writel(cfg0 | TDM_RX_EN, isp->tdm_regs + TDM_RX_CFG0_REG(0));
 
 	for (i = 0; i < TDM_OFFLINE_BUF_NUM; i++)
 		writel(isp->tdm_dma[i] >> 2,
 		       isp->tdm_regs + TDM_RX_CFG2_REG(0));
 
-	/* Enable RX0 capture */
+	/*
+	 * TDM200 requires TDM_RX_CAP_EN (bit 1) to be set in a separate write
+	 * after TDM_RX_EN (bit 0) is already asserted; writing both together
+	 * drops CAP_EN on A733 silicon.
+	 */
 	writel(cfg0 | TDM_RX_EN | TDM_RX_CAP_EN,
 	       isp->tdm_regs + TDM_RX_CFG0_REG(0));
 
