@@ -389,6 +389,7 @@ sun55i_a523_csi_runtime_suspend(struct sun6i_csi_device *csi_dev)
 #define SUN55I_A523_VIPP_TOP_EN			0x000
 #define SUN55I_A523_VIPP_CLK_GATING_EN		BIT(0)
 #define SUN55I_A523_VIPP_CAP_EN			BIT(1)
+#define SUN55I_A523_VIPP_WORK_MODE_OFFLINE	BIT(4)
 
 #define SUN55I_A523_VIPP_CH_CTRL(ch)		(0x040 + (ch) * 0x40)
 #define SUN55I_A523_VIPP_CHN_CAP_EN		BIT(0)
@@ -500,6 +501,8 @@ sun55i_a523_csi_buffer_configure(struct sun6i_csi_device *csi_dev,
 #define SUN55I_A523_CSI_TOP_PARSER3_CH0	12
 
 #define SUN55I_A523_CSI_DMA_TOP_EN		0x000
+#define SUN55I_A523_CSI_DMA_MUL_CH_CFG		0x004
+#define SUN55I_A523_CSI_DMA_MUL_CH_EN		BIT(0)
 #define SUN55I_A523_CSI_DMA_CH0_EN		0x200
 #define SUN55I_A523_CSI_DMA_EN			BIT(0)
 
@@ -621,13 +624,18 @@ static void sun55i_a523_csi_bridge_enable(struct sun6i_csi_device *csi_dev)
 	value |= SUN55I_A523_CSI_DMA_EN;
 	writel(value, a523->dma_base + SUN55I_A523_CSI_DMA_TOP_EN);
 
+	/* Enable multi-channel virtual-channel demux in TDM200 offline NV12 mode */
+	writel(pixelformat == V4L2_PIX_FMT_NV12 ? SUN55I_A523_CSI_DMA_MUL_CH_EN : 0,
+	       a523->dma_base + SUN55I_A523_CSI_DMA_MUL_CH_CFG);
+
 	value = readl(a523->dma_base + a523->dma_ch_off + SUN55I_A523_CSI_DMA_CH0_EN);
 	value |= SUN55I_A523_CSI_DMA_EN;
 	writel(value, a523->dma_base + a523->dma_ch_off + SUN55I_A523_CSI_DMA_CH0_EN);
 
-	/* Enable VIPP in bypass mode for ISP NV12 path only (RAW10 bypasses ISP/VIPP) */
+	/* Enable VIPP in offline bypass mode for ISP NV12 path (RAW10 bypasses ISP/VIPP) */
 	if (a523->vipp_base && pixelformat == V4L2_PIX_FMT_NV12) {
-		writel(SUN55I_A523_VIPP_CLK_GATING_EN | SUN55I_A523_VIPP_CAP_EN,
+		writel(SUN55I_A523_VIPP_CLK_GATING_EN | SUN55I_A523_VIPP_CAP_EN |
+		       SUN55I_A523_VIPP_WORK_MODE_OFFLINE,
 		       a523->vipp_base + SUN55I_A523_VIPP_TOP_EN);
 		writel(SUN55I_A523_VIPP_CHN_CAP_EN | SUN55I_A523_VIPP_BYPASS_MODE,
 		       a523->vipp_base + SUN55I_A523_VIPP_CH_CTRL(a523->vipp_ch));
@@ -651,6 +659,8 @@ static void sun55i_a523_csi_bridge_disable(struct sun6i_csi_device *csi_dev)
 	value = readl(a523->dma_base + a523->dma_ch_off + SUN55I_A523_CSI_DMA_CH0_EN);
 	value &= ~SUN55I_A523_CSI_DMA_EN;
 	writel(value, a523->dma_base + a523->dma_ch_off + SUN55I_A523_CSI_DMA_CH0_EN);
+
+	writel(0, a523->dma_base + SUN55I_A523_CSI_DMA_MUL_CH_CFG);
 
 	value = readl(a523->dma_base + SUN55I_A523_CSI_DMA_TOP_EN);
 	value &= ~SUN55I_A523_CSI_DMA_EN;
