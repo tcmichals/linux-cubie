@@ -1,0 +1,180 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Allwinner A733 / T527 CSIC TDM200 Register Definitions
+ *
+ * Based on Allwinner tdm200_reg_i.h / tdm200_reg.h (Base: 0x05908000).
+ *
+ * Copyright (c) 2026 Tim Michals <tcmichals@gmail.com>
+ */
+
+#ifndef _SUN60I_ISP_TDM_H_
+#define _SUN60I_ISP_TDM_H_
+
+#include <linux/bits.h>
+#include <linux/types.h>
+
+/* TDM Top Registers (Base: 0x05908000) */
+#define TDM_GLOBAL_CFG0_REG		0x000
+#define TDM_TOP_EN			BIT(0)
+#define TDM_EN				BIT(1)
+#define TDM_VGM_EN			BIT(3)
+#define TDM_SPEED_DN_EN			BIT(4)
+#define TDM_RX_CHN_CFG_MODE_SHIFT	12
+#define TDM_RX_CHN_CFG_MODE_MASK	GENMASK(13, 12)
+#define TDM_RX_WORK_MODE_OFFLINE	BIT(14)
+#define TDM_TX_CHN_CFG_MODE_SHIFT	16
+#define TDM_TX_CHN_CFG_MODE_MASK	GENMASK(18, 16)
+#define TDM_MOD_CLK_BACK_DOOR		BIT(27)
+#define TDM_RX_DATA_LINE_FRESH_EN	BIT(30)
+#define TDM_TX_DATA_LINE_FRESH_EN	BIT(31)
+
+/* TDM RX channel configuration modes */
+#define TDM_RX_CHN_LINEARX4		0x0
+#define TDM_RX_CHN_WDR_2F_LINEARX2	0x1
+#define TDM_RX_CHN_WDR_2FX2		0x2
+#define TDM_RX_CHN_WDR_3F_LINEAR	0x3
+
+/* TDM TX channel configuration modes */
+#define TDM_TX_CHN_NONE			0x0
+#define TDM_TX_CHN_CH0_1		0x1
+#define TDM_TX_CHN_CH2_3		0x2
+#define TDM_TX_CHN_CH0_1_CH2_3		0x3
+#define TDM_TX_CHN_CH0_1_2		0x4
+#define TDM_TX_CHN_CH0_1_2_3		0x5
+
+/* TDM Interrupt Registers */
+#define TDM_INT_BYPASS0_REG		0x010
+#define TDM_INT_STATUS0_REG		0x018
+
+#define TDM_IRQ_RX_FRM_LOST		BIT(0)
+#define TDM_IRQ_RX_FRM_ERR		BIT(1)
+#define TDM_IRQ_RX_BTYPE_ERR		BIT(2)
+#define TDM_IRQ_RX_BUF_FULL		BIT(3)
+#define TDM_IRQ_RX_COMP_ERR		BIT(4)
+#define TDM_IRQ_RX_HB_SHORT		BIT(5)
+#define TDM_IRQ_RX_FIFO_FULL		BIT(6)
+#define TDM_IRQ_LBC_ERR			BIT(8)
+#define TDM_IRQ_TX_FIFO_UNDER		BIT(9)
+#define TDM_IRQ_RX0_FRM_DONE		BIT(16)
+#define TDM_IRQ_RX1_FRM_DONE		BIT(17)
+#define TDM_IRQ_RX2_FRM_DONE		BIT(18)
+#define TDM_IRQ_RX3_FRM_DONE		BIT(19)
+#define TDM_IRQ_TX_FRM_DONE		BIT(20)
+#define TDM_IRQ_SPEED_DN_FIFO_FULL	BIT(22)
+#define TDM_IRQ_SPEED_DN_HSYNC		BIT(23)
+#define TDM_IRQ_RX_CHN_CFG_MODE		BIT(24)
+#define TDM_IRQ_TX_CHN_CFG_MODE		BIT(25)
+#define TDM_IRQ_LBC_FIFO_FULL		BIT(26)
+
+#define TDM_IRQ_ERRORS \
+	(TDM_IRQ_RX_FRM_LOST | TDM_IRQ_RX_FRM_ERR | TDM_IRQ_RX_BTYPE_ERR | \
+	 TDM_IRQ_RX_BUF_FULL | TDM_IRQ_RX_COMP_ERR | TDM_IRQ_RX_HB_SHORT | \
+	 TDM_IRQ_RX_FIFO_FULL | TDM_IRQ_LBC_ERR | TDM_IRQ_TX_FIFO_UNDER | \
+	 TDM_IRQ_SPEED_DN_FIFO_FULL | TDM_IRQ_SPEED_DN_HSYNC | \
+	 TDM_IRQ_LBC_FIFO_FULL)
+
+#define TDM_IRQ_ENABLE_MASK \
+	(TDM_IRQ_RX0_FRM_DONE | TDM_IRQ_TX_FRM_DONE | TDM_IRQ_ERRORS)
+
+#define TDM_IRQ_ALL			0x07df037f
+
+/* TDM Internal Status Registers */
+#define TDM_INTERNAL_STATUS0_REG	0x020
+#define TDM_INTERNAL_STATUS1_REG	0x024
+#define TDM_INTERNAL_STATUS2_REG	0x028
+
+/* TDM TX Registers (Base offset: 0x0a0) */
+#define TDM_TX_OFFSET			0x0a0
+#define TDM_TX_CFG0_REG			(TDM_TX_OFFSET + 0x00)
+#define TDM_TX_EN			BIT(0)
+#define TDM_TX_CAP_EN			BIT(1)
+
+#define TDM_TX_CFG1_REG			(TDM_TX_OFFSET + 0x04)
+#define TDM_TX_H_BLANK_MASK		GENMASK(13, 0)
+
+#define TDM_TX_CFG2_REG			(TDM_TX_OFFSET + 0x08)
+#define TDM_TX_V_BLANK_FE_SHIFT		0
+#define TDM_TX_V_BLANK_FE_MASK		GENMASK(13, 0)
+#define TDM_TX_V_BLANK_BE_SHIFT		16
+#define TDM_TX_V_BLANK_BE_MASK		GENMASK(29, 16)
+
+#define TDM_TX_TIME1_CYCLE_REG		(TDM_TX_OFFSET + 0x0c)
+#define TDM_TX_TIME2_CYCLE_REG		(TDM_TX_OFFSET + 0x10)
+
+#define TDM_TX_FIFO_DEPTH_REG		(TDM_TX_OFFSET + 0x14)
+#define TDM_TX_HEAD_FIFO_SHIFT		0
+#define TDM_TX_HEAD_FIFO_MASK		GENMASK(15, 0)
+#define TDM_TX_DATA_FIFO_SHIFT		16
+#define TDM_TX_DATA_FIFO_MASK		GENMASK(31, 16)
+
+#define TDM_TX_DATA_RATE_REG		(TDM_TX_OFFSET + 0x18)
+#define TDM_TX_CTRL_ST_REG		(TDM_TX_OFFSET + 0x20)
+
+/* TDM TX offline blanking & FIFO defaults (from vin_tdm.h / vin_tdm.c) */
+#define TDM_TX_HBLANK_OFFLINE		128
+#define TDM_TX_VBLANK_FE_OFFLINE	18
+#define TDM_TX_VBLANK_BE_OFFLINE	18
+#define TDM_TX_T1_CYCLE_DEFAULT		0x40
+#define TDM_TX_T2_CYCLE_OFFLINE		0x0
+#define TDM_OFFLINE_HEAD_FIFO_DEPTH	(32 / 2)
+#define TDM_OFFLINE_DATA_FIFO_DEPTH	(512 / 2)
+
+/* TDM RX Registers (RX0: 0x100, RX1: 0x180, RX2: 0x200, RX3: 0x280) */
+#define TDM_RX0_OFFSET			0x100
+#define TDM_RX1_OFFSET			0x180
+#define TDM_RX_STRIDE			0x80
+#define TDM_RX_BASE(ch)			(TDM_RX0_OFFSET + (ch) * TDM_RX_STRIDE)
+
+#define TDM_RX_CFG0_REG(ch)		(TDM_RX_BASE(ch) + 0x00)
+#define TDM_RX_EN			BIT(0)
+#define TDM_RX_CAP_EN			BIT(1)
+#define TDM_RX_ABD_EN			BIT(2)
+#define TDM_RX_TX_EN			BIT(3)
+#define TDM_RX_LBC_EN			BIT(4)
+#define TDM_RX_PKG_EN			BIT(5)
+#define TDM_RX_SYN_EN			BIT(6)
+#define TDM_RX_LINE_NUM_DDR_EN		BIT(7)
+#define TDM_RX_BUF_NUM_SHIFT		8
+#define TDM_RX_BUF_NUM_MASK		GENMASK(11, 8)
+#define TDM_RX_MIN_DDR_SIZE_SHIFT	16
+#define TDM_RX_MIN_DDR_SIZE_MASK	GENMASK(17, 16)
+#define TDM_RX_INPUT_FMT_SHIFT		24
+#define TDM_RX_INPUT_FMT_MASK		GENMASK(26, 24)
+#define TDM_RX_INPUT_BIT_SHIFT		28
+#define TDM_RX_INPUT_BIT_MASK		GENMASK(30, 28)
+
+/* TDM RX min DDR burst size */
+#define TDM_DDRSIZE_256B		0
+#define TDM_DDRSIZE_512B		1
+#define TDM_DDRSIZE_1024B		2
+#define TDM_DDRSIZE_2048B		3
+
+/* TDM RX input bit width */
+#define TDM_INPUT_8BIT			0
+#define TDM_INPUT_10BIT			1
+#define TDM_INPUT_12BIT			2
+
+#define TDM_RX_CFG1_REG(ch)		(TDM_RX_BASE(ch) + 0x04)
+#define TDM_RX_WIDTH_SHIFT		0
+#define TDM_RX_WIDTH_MASK		GENMASK(13, 0)
+#define TDM_RX_HEIGHT_SHIFT		16
+#define TDM_RX_HEIGHT_MASK		GENMASK(29, 16)
+
+#define TDM_RX_FIFO_DEPTH_REG(ch)	(TDM_RX_BASE(ch) + 0x08)
+#define TDM_RX_PKG_LINE_WORDS_SHIFT	0
+#define TDM_RX_PKG_LINE_WORDS_MASK	GENMASK(11, 0)
+#define TDM_RX_HEAD_FIFO_DEPTH_SHIFT	12
+#define TDM_RX_HEAD_FIFO_DEPTH_MASK	GENMASK(19, 12)
+#define TDM_RX_DATA_FIFO_DEPTH_SHIFT	20
+#define TDM_RX_DATA_FIFO_DEPTH_MASK	GENMASK(31, 20)
+
+#define TDM_RX_CFG2_REG(ch)		(TDM_RX_BASE(ch) + 0x10)
+#define TDM_RX_FRAME_ERR_REG(ch)	(TDM_RX_BASE(ch) + 0x20)
+#define TDM_RX_HB_SHORT_REG(ch)		(TDM_RX_BASE(ch) + 0x24)
+#define TDM_RX_LAYER_REG(ch)		(TDM_RX_BASE(ch) + 0x28)
+#define TDM_RX_PROC_NUM_REG(ch)		(TDM_RX_BASE(ch) + 0x2c)
+#define TDM_RX_STATUS_REG(ch)		(TDM_RX_BASE(ch) + 0x34)
+
+#define TDM_OFFLINE_BUF_NUM		2
+
+#endif /* _SUN60I_ISP_TDM_H_ */

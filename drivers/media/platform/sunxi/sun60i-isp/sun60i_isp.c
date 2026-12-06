@@ -33,6 +33,11 @@
 
 #define SUN60I_ISP_NAME "sun60i-isp"
 
+static bool tdm_offline;
+module_param(tdm_offline, bool, 0644);
+MODULE_PARM_DESC(tdm_offline,
+		 "Enable TDM200 offline mode pacing (default: false / online)");
+
 static const struct sun60i_isp_variant sun60i_a733_isp_var = {
 	.name = "sun60i-a733-isp",
 	.has_override = false,
@@ -258,6 +263,187 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
+static u32 sun60i_isp_mbus_to_bayer(u32 code)
+{
+	switch (code) {
+	case MEDIA_BUS_FMT_SBGGR10_1X10:
+		return ISP_BGGR;
+	case MEDIA_BUS_FMT_SRGGB10_1X10:
+		return ISP_RGGB;
+	case MEDIA_BUS_FMT_SGRBG10_1X10:
+		return ISP_GRBG;
+	case MEDIA_BUS_FMT_SGBRG10_1X10:
+	default:
+		return ISP_GBRG;
+	}
+}
+
+static irqreturn_t sun60i_isp_tdm_irq_handler(int irq, void *dev_id)
+{
+	struct sun60i_isp_dev *isp = dev_id;
+	u32 status, st0 = 0, st1 = 0;
+
+	spin_lock(&isp->lock);
+	if (!isp->tdm_active) {
+		spin_unlock(&isp->lock);
+		return IRQ_NONE;
+	}
+
+	status = readl(isp->tdm_regs + TDM_INT_STATUS0_REG);
+	if (!status) {
+		spin_unlock(&isp->lock);
+		return IRQ_NONE;
+	}
+
+	writel(status, isp->tdm_regs + TDM_INT_STATUS0_REG);
+
+	if (status & TDM_IRQ_RX0_FRM_DONE)
+		isp->tdm_rx0_frames++;
+	if (status & TDM_IRQ_TX_FRM_DONE)
+		isp->tdm_tx_frames++;
+
+	if (unlikely(status & TDM_IRQ_ERRORS)) {
+		st0 = readl(isp->tdm_regs + TDM_INTERNAL_STATUS0_REG);
+		st1 = readl(isp->tdm_regs + TDM_INTERNAL_STATUS1_REG);
+		if (st0)
+			writel(st0, isp->tdm_regs + TDM_INTERNAL_STATUS0_REG);
+		if (st1)
+			writel(st1, isp->tdm_regs + TDM_INTERNAL_STATUS1_REG);
+	}
+	spin_unlock(&isp->lock);
+
+	if (unlikely(status & TDM_IRQ_ERRORS))
+		dev_warn_ratelimited(isp->dev,
+				     "TDM IRQ error status: 0x%08x (st0: 0x%08x, st1: 0x%08x)\n",
+				     status, st0, st1);
+
+	return IRQ_HANDLED;
+}
+
+static void sun60i_isp_tdm_free_bufs(struct sun60i_isp_dev *isp)
+{
+	int i;
+
+	for (i = 0; i < TDM_OFFLINE_BUF_NUM; i++) {
+		if (isp->tdm_buf[i]) {
+			dma_free_coherent(isp->dev, isp->tdm_buf_size,
+					  isp->tdm_buf[i], isp->tdm_dma[i]);
+			isp->tdm_buf[i] = NULL;
+			isp->tdm_dma[i] = 0;
+		}
+	}
+	isp->tdm_buf_size = 0;
+}
+
+static int sun60i_isp_tdm_alloc_bufs(struct sun60i_isp_dev *isp,
+				     u32 width, u32 height)
+{
+	size_t size;
+	int i;
+
+	/* Match vin_tdm.c TDM_RX_PKG_EN packed 10-bit buffer sizing */
+	size = ALIGN((size_t)width * 10, 512) * height / 8 + ALIGN(height, 64);
+	size = PAGE_ALIGN(size);
+	isp->tdm_buf_size = size;
+
+	for (i = 0; i < TDM_OFFLINE_BUF_NUM; i++) {
+		isp->tdm_buf[i] = dma_alloc_coherent(isp->dev, size,
+						     &isp->tdm_dma[i],
+						     GFP_KERNEL);
+		if (!isp->tdm_buf[i]) {
+			dev_err(isp->dev,
+				"failed to allocate TDM offline buffer %d (%zu bytes)\n",
+				i, size);
+			sun60i_isp_tdm_free_bufs(isp);
+			return -ENOMEM;
+		}
+	}
+
+	return 0;
+}
+
+/* Must be called with isp->lock held */
+static void sun60i_isp_tdm_start(struct sun60i_isp_dev *isp)
+{
+	u32 width = isp->format.width;
+	u32 height = isp->format.height;
+	u32 bayer = sun60i_isp_mbus_to_bayer(isp->format.code);
+	u32 line_words = ALIGN(DIV_ROUND_UP(width * 10, 32), 8);
+	u32 cfg0;
+	int i;
+
+	/* Global TDM200 offline mode configuration */
+	writel(TDM_TOP_EN | TDM_EN | TDM_RX_WORK_MODE_OFFLINE |
+	       (TDM_RX_CHN_LINEARX4 << TDM_RX_CHN_CFG_MODE_SHIFT) |
+	       (TDM_TX_CHN_NONE << TDM_TX_CHN_CFG_MODE_SHIFT),
+	       isp->tdm_regs + TDM_GLOBAL_CFG0_REG);
+
+	/* TDM TX blanking, cycle timing, and FIFO depths */
+	writel(TDM_TX_HBLANK_OFFLINE & TDM_TX_H_BLANK_MASK,
+	       isp->tdm_regs + TDM_TX_CFG1_REG);
+	writel((TDM_TX_VBLANK_FE_OFFLINE << TDM_TX_V_BLANK_FE_SHIFT) |
+	       (TDM_TX_VBLANK_BE_OFFLINE << TDM_TX_V_BLANK_BE_SHIFT),
+	       isp->tdm_regs + TDM_TX_CFG2_REG);
+	writel(TDM_TX_T1_CYCLE_DEFAULT,
+	       isp->tdm_regs + TDM_TX_TIME1_CYCLE_REG);
+	writel(TDM_TX_T2_CYCLE_OFFLINE,
+	       isp->tdm_regs + TDM_TX_TIME2_CYCLE_REG);
+	writel((TDM_OFFLINE_HEAD_FIFO_DEPTH << TDM_TX_HEAD_FIFO_SHIFT) |
+	       (TDM_OFFLINE_DATA_FIFO_DEPTH << TDM_TX_DATA_FIFO_SHIFT),
+	       isp->tdm_regs + TDM_TX_FIFO_DEPTH_REG);
+	writel(TDM_TX_EN | TDM_TX_CAP_EN, isp->tdm_regs + TDM_TX_CFG0_REG);
+
+	/* Clear and unmask TDM interrupts */
+	writel(TDM_IRQ_ALL, isp->tdm_regs + TDM_INT_STATUS0_REG);
+	writel(0xffffffff, isp->tdm_regs + TDM_INTERNAL_STATUS0_REG);
+	writel(0xffffffff, isp->tdm_regs + TDM_INTERNAL_STATUS1_REG);
+	if (isp->tdm_irq > 0)
+		writel(TDM_IRQ_ENABLE_MASK,
+		       isp->tdm_regs + TDM_INT_BYPASS0_REG);
+
+	/* TDM RX0 geometry, FIFO depths, and packed line words */
+	writel(((height << TDM_RX_HEIGHT_SHIFT) & TDM_RX_HEIGHT_MASK) |
+	       ((width << TDM_RX_WIDTH_SHIFT) & TDM_RX_WIDTH_MASK),
+	       isp->tdm_regs + TDM_RX_CFG1_REG(0));
+	writel((TDM_OFFLINE_DATA_FIFO_DEPTH << TDM_RX_DATA_FIFO_DEPTH_SHIFT) |
+	       (TDM_OFFLINE_HEAD_FIFO_DEPTH << TDM_RX_HEAD_FIFO_DEPTH_SHIFT) |
+	       (line_words & TDM_RX_PKG_LINE_WORDS_MASK),
+	       isp->tdm_regs + TDM_RX_FIFO_DEPTH_REG(0));
+
+	/* Configure RX0 before pushing DMA buffer addresses */
+	cfg0 = (TDM_INPUT_10BIT << TDM_RX_INPUT_BIT_SHIFT) |
+	       (bayer << TDM_RX_INPUT_FMT_SHIFT) |
+	       (TDM_DDRSIZE_512B << TDM_RX_MIN_DDR_SIZE_SHIFT) |
+	       ((TDM_OFFLINE_BUF_NUM - 1) << TDM_RX_BUF_NUM_SHIFT) |
+	       TDM_RX_PKG_EN | TDM_RX_TX_EN;
+	writel(cfg0, isp->tdm_regs + TDM_RX_CFG0_REG(0));
+
+	for (i = 0; i < TDM_OFFLINE_BUF_NUM; i++)
+		writel(isp->tdm_dma[i] >> 2,
+		       isp->tdm_regs + TDM_RX_CFG2_REG(0));
+
+	/* Enable RX0 capture */
+	writel(cfg0 | TDM_RX_EN | TDM_RX_CAP_EN,
+	       isp->tdm_regs + TDM_RX_CFG0_REG(0));
+
+	isp->tdm_rx0_frames = 0;
+	isp->tdm_tx_frames = 0;
+	isp->tdm_active = true;
+}
+
+/* Must be called with isp->lock held */
+static void sun60i_isp_tdm_stop(struct sun60i_isp_dev *isp)
+{
+	writel(0, isp->tdm_regs + TDM_INT_BYPASS0_REG);
+	writel(TDM_IRQ_ALL, isp->tdm_regs + TDM_INT_STATUS0_REG);
+	writel(0, isp->tdm_regs + TDM_RX_CFG0_REG(0));
+	writel(0, isp->tdm_regs + TDM_TX_CFG0_REG);
+	writel(0, isp->tdm_regs + TDM_GLOBAL_CFG0_REG);
+	writel(0xffffffff, isp->tdm_regs + TDM_INTERNAL_STATUS0_REG);
+	writel(0xffffffff, isp->tdm_regs + TDM_INTERNAL_STATUS1_REG);
+	isp->tdm_active = false;
+}
+
 static void sun60i_isp_init_load_buffer(struct sun60i_isp_dev *isp,
 					u32 width, u32 height)
 {
@@ -275,16 +461,18 @@ static void sun60i_isp_init_load_buffer(struct sun60i_isp_dev *isp,
 		       sizeof(isp->variant->override_words));
 	}
 
-	/* 3. Input format GBRG (OV5647 raw pattern) */
+	/* 3. Input Bayer format */
 	val = readl((u8 *)load + ISP_LOAD_GLOBAL_CFG0);
-	val = (val & ~0x7) | ISP_GBRG;
+	val = (val & ~0x7) | sun60i_isp_mbus_to_bayer(isp->format.code);
 	writel(val, (u8 *)load + ISP_LOAD_GLOBAL_CFG0);
 
 	/* Save-load buffer random seed format */
 	if (isp->save_load_buf) {
 		u32 *save_load = isp->save_load_buf;
+		u32 bayer = sun60i_isp_mbus_to_bayer(isp->format.code);
+
 		val = readl((u8 *)save_load + ISP_SAVE_LOAD_RANDOM_SEED);
-		val = (val & ~(0x7 << 28)) | (ISP_GBRG << 28);
+		val = (val & ~(0x7 << 28)) | (bayer << 28);
 		writel(val, (u8 *)save_load + ISP_SAVE_LOAD_RANDOM_SEED);
 	}
 
@@ -331,9 +519,18 @@ static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
 	int ret;
 
 	if (enable) {
+		bool use_tdm = isp->tdm_regs && tdm_offline;
+
+		if (use_tdm) {
+			ret = sun60i_isp_tdm_alloc_bufs(isp, isp->format.width,
+							isp->format.height);
+			if (ret)
+				return ret;
+		}
+
 		ret = pm_runtime_resume_and_get(isp->dev);
 		if (ret < 0)
-			return ret;
+			goto err_tdm_bufs;
 
 		ret = clk_prepare_enable(isp->clk_bus);
 		if (ret)
@@ -387,8 +584,13 @@ static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
 		writel(0xffffffff, isp->regs + ISP_INT_STATUS_REG);
 		writel(ISP_IRQ_ENABLE_MASK, isp->regs + ISP_INT_BYPASS_REG);
 
-		/* Start ISP Top engine in online streaming mode */
-		writel(ISP_TOP_EN | ISP_TOP_CAP_EN, isp->regs + ISP_TOP_CFG0_REG);
+		/* Configure TDM200 offline mode when enabled */
+		if (use_tdm)
+			sun60i_isp_tdm_start(isp);
+
+		/* Start ISP Top engine (online or TDM offline mode) */
+		writel(ISP_TOP_EN | (use_tdm ? ISP_TOP_MODE_OFFLINE : 0) |
+		       ISP_TOP_CAP_EN, isp->regs + ISP_TOP_CFG0_REG);
 
 		/* Arm Gamma LUT and trigger capture start */
 		val = ISP_AHB_GAMMA_UPDATE | ISP_AHB_PARA_READY | ISP_AHB_CAP_EN;
@@ -408,6 +610,9 @@ err_clk_bus:
 		clk_disable_unprepare(isp->clk_bus);
 err_pm:
 		pm_runtime_put(isp->dev);
+err_tdm_bufs:
+		if (use_tdm)
+			sun60i_isp_tdm_free_bufs(isp);
 		return ret;
 	}
 
@@ -416,6 +621,8 @@ err_pm:
 	writel(0, isp->regs + ISP_INT_BYPASS_REG);
 	writel(0xffffffff, isp->regs + ISP_INT_STATUS_REG);
 	writel(0, isp->regs + ISP_TOP_CFG0_REG);
+	if (isp->tdm_active)
+		sun60i_isp_tdm_stop(isp);
 	isp->streaming = false;
 	spin_unlock_irqrestore(&isp->lock, flags);
 
@@ -426,6 +633,7 @@ err_pm:
 	clk_disable_unprepare(isp->clk_ram);
 	clk_disable_unprepare(isp->clk_bus);
 	pm_runtime_put(isp->dev);
+	sun60i_isp_tdm_free_bufs(isp);
 
 	return 0;
 }
@@ -830,6 +1038,7 @@ static int sun60i_isp_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct sun60i_isp_dev *isp;
+	struct resource *res;
 	int ret;
 
 	isp = devm_kzalloc(dev, sizeof(*isp), GFP_KERNEL);
@@ -848,6 +1057,13 @@ static int sun60i_isp_probe(struct platform_device *pdev)
 	isp->regs = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(isp->regs))
 		return PTR_ERR(isp->regs);
+
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "tdm");
+	if (res) {
+		isp->tdm_regs = devm_ioremap_resource(dev, res);
+		if (IS_ERR(isp->tdm_regs))
+			return PTR_ERR(isp->tdm_regs);
+	}
 
 	isp->clk_bus = devm_clk_get_optional(dev, "bus");
 	if (IS_ERR(isp->clk_bus))
@@ -876,6 +1092,24 @@ static int sun60i_isp_probe(struct platform_device *pdev)
 			       IRQF_SHARED, dev_name(dev), isp);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to request irq\n");
+
+	isp->tdm_irq = -ENXIO;
+	if (isp->tdm_regs) {
+		isp->tdm_irq = platform_get_irq_byname_optional(pdev, "tdm");
+		if (isp->tdm_irq > 0) {
+			ret = devm_request_irq(dev, isp->tdm_irq,
+					       sun60i_isp_tdm_irq_handler,
+					       IRQF_SHARED, dev_name(dev), isp);
+			if (ret)
+				return dev_err_probe(dev, ret,
+						     "failed to request tdm irq\n");
+		} else if (isp->tdm_irq < 0 && isp->tdm_irq != -ENXIO) {
+			return dev_err_probe(dev, isp->tdm_irq,
+					     "failed to get tdm irq\n");
+		}
+		dev_info(dev, "TDM200 offline mode available (tdm_offline=%d)\n",
+			 tdm_offline);
+	}
 
 	/* Restrict DMA mask to 32 bits for physical address reachability */
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
@@ -989,6 +1223,7 @@ static void sun60i_isp_remove(struct platform_device *pdev)
 	media_entity_cleanup(&isp->subdev.entity);
 	pm_runtime_disable(dev);
 
+	sun60i_isp_tdm_free_bufs(isp);
 	dma_free_coherent(dev, ISP_LOAD_DRAM_SIZE, isp->load_buf[0],
 			  isp->load_dma[0]);
 	dma_free_coherent(dev, ISP_LOAD_DRAM_SIZE, isp->load_buf[1],

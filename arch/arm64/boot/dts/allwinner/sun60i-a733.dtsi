@@ -603,7 +603,7 @@
 			compatible = "allwinner,sun60i-a733-wdt", "allwinner,sun55i-a523-wdt";
 			reg = <0x02050000 0x20>;
 			clocks = <&osc24M>;
-			interrupts = <GIC_SPI 63 IRQ_TYPE_LEVEL_HIGH>;
+			interrupts = <GIC_SPI 106 IRQ_TYPE_LEVEL_HIGH>;
 			status = "okay";
 		};
 
@@ -1091,8 +1091,12 @@
 
 		isp: isp@5900000 {
 			compatible = "allwinner,sun60i-a733-isp";
-			reg = <0x05900000 0x1300>;
-			interrupts = <GIC_SPI 129 IRQ_TYPE_LEVEL_HIGH>;
+			reg = <0x05900000 0x1300>,
+			      <0x05908000 0x400>;
+			reg-names = "isp", "tdm";
+			interrupts = <GIC_SPI 129 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 134 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "isp", "tdm";
 			clocks = <&ccu CLK_ISP>,
 				 <&ccu CLK_MBUS_ISP>,
 				 <&ccu CLK_BUS_CSI>;
@@ -1112,6 +1116,64 @@
 						remote-endpoint = <&csi_out_isp>;
 					};
 				};
+			};
+		};
+
+		ufs: ufs@4520000 {
+			compatible = "allwinner,sun60i-a733-ufs";
+			reg = <0x04520000 0x1000>;
+			interrupts = <GIC_SPI 165 IRQ_TYPE_EDGE_RISING>;
+			clocks = <&ccu CLK_UFS_AXI>,
+				 <&ccu CLK_UFS_CFG>,
+				 <&ccu CLK_BUS_UFS>,
+				 <&ccu CLK_MBUS_STORE>,
+				 <&ccu CLK_BUS_MSI_LITE0>;
+			clock-names = "axi", "cfg", "bus", "mbus_store", "msi_lite";
+			resets = <&ccu RST_BUS_UFS_CORE>,
+				 <&ccu RST_BUS_UFS_PHY>,
+				 <&ccu RST_BUS_UFS_AXI>,
+				 <&ccu RST_BUS_UFS_AHB>;
+			reset-names = "controller", "phy", "axi", "ahb";
+			status = "disabled";
+		};
+
+		pcie: pcie@6000000 {
+			compatible = "allwinner,sun60i-a733-pcie";
+			device_type = "pci";
+			#address-cells = <3>;
+			#size-cells = <2>;
+			reg = <0x06000000 0x480000>,
+			      <0x20000000 0x1000000>;
+			reg-names = "dbi", "config";
+			ranges = <0x81000000 0 0x21000000 0x21000000 0 0x01000000>,
+				 <0x82000000 0 0x22000000 0x22000000 0 0x06000000>;
+			bus-range = <0x00 0xff>;
+			num-lanes = <1>;
+			max-link-speed = <3>;
+			interrupts = <GIC_SPI 152 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 153 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "sii", "msi";
+			#interrupt-cells = <1>;
+			interrupt-map-mask = <0 0 0 7>;
+			interrupt-map = <0 0 0 1 &pcie_intc 0>,
+					<0 0 0 2 &pcie_intc 1>,
+					<0 0 0 3 &pcie_intc 2>,
+					<0 0 0 4 &pcie_intc 3>;
+			clocks = <&ccu CLK_PCIE_AUX>,
+				 <&ccu CLK_PCIE_AXI_SLV>,
+				 <&ccu CLK_BUS_ITS_PCIE0_ACLK>;
+			clock-names = "aux", "axi_slv", "its";
+			resets = <&ccu RST_BUS_PCIE>,
+				 <&ccu RST_BUS_PCIE_PWRUP>,
+				 <&ccu RST_BUS_ITS_PCIE0>;
+			reset-names = "pcie", "pwrup", "its";
+			power-domains = <&pck600 PD_PCIE>;
+			status = "disabled";
+
+			pcie_intc: legacy-interrupt-controller {
+				interrupt-controller;
+				#address-cells = <0>;
+				#interrupt-cells = <1>;
 			};
 		};
 

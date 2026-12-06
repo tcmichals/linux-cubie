@@ -87,18 +87,18 @@ static int sunxi_wdt_restart(struct watchdog_device *wdt_dev,
 	const struct sunxi_wdt_reg *regs = sunxi_wdt->wdt_regs;
 	u32 val;
 
-	/* On A733/A523 (key 0x16aa), trigger immediate software reset via WDT_SRST_REG (0x08) */
-	if (regs->wdt_key_val == 0x16aa0000) {
-		writel(0x16aa0001, wdt_base + 0x08);
-		mdelay(500);
-	}
-
-	/* Set system reset function */
+	/* Set system reset function BEFORE triggering WDT_SRST_REG */
 	val = readl(wdt_base + regs->wdt_cfg);
 	val &= ~(regs->wdt_reset_mask);
 	val |= regs->wdt_reset_val;
 	val |= regs->wdt_key_val;
 	writel(val, wdt_base + regs->wdt_cfg);
+
+	/* On A733/A523 (key 0x16aa), trigger immediate software reset via WDT_SRST_REG (0x08) */
+	if (regs->wdt_key_val == 0x16aa0000) {
+		writel(0x16aa0001, wdt_base + 0x08);
+		mdelay(500);
+	}
 
 	/* Set lowest timeout (0.5s) and enable watchdog */
 	val = readl(wdt_base + regs->wdt_mode);

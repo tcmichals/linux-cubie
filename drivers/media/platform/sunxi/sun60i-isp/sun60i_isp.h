@@ -23,6 +23,8 @@
 #include <media/v4l2-subdev.h>
 #include <media/videobuf2-v4l2.h>
 
+#include "sun60i_isp_tdm.h"
+
 #define SUN60I_ISP_PAD_SINK	0
 #define SUN60I_ISP_PAD_SOURCE	1
 #define SUN60I_ISP_PAD_PARAMS	2
@@ -52,11 +54,13 @@ struct sun60i_isp_variant {
 struct sun60i_isp_dev {
 	struct device			*dev;
 	void __iomem			*regs;
+	void __iomem			*tdm_regs;
 	struct clk			*clk_bus;
 	struct clk			*clk_mod;
 	struct clk			*clk_ram;
 	struct reset_control		*rst;
 	int				irq;
+	int				tdm_irq;
 
 	const struct sun60i_isp_variant	*variant;
 
@@ -77,6 +81,14 @@ struct sun60i_isp_dev {
 
 	struct sun60i_isp_meta_node	params;
 	struct sun60i_isp_meta_node	stats;
+
+	/* Coherent DMA buffers for TDM200 offline mode */
+	void				*tdm_buf[TDM_OFFLINE_BUF_NUM];
+	dma_addr_t			tdm_dma[TDM_OFFLINE_BUF_NUM];
+	size_t				tdm_buf_size;
+	bool				tdm_active;
+	u64				tdm_rx0_frames;
+	u64				tdm_tx_frames;
 
 	u32				isp_ver;
 	u64				frame_count;
