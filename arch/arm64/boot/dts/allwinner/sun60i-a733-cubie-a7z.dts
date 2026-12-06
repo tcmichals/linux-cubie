@@ -77,6 +77,15 @@
 		status = "okay";
 	};
 
+	reg_pcie3v3: pcie-3v3 {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc-pcie-3v3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpios = <&pio 3 20 GPIO_ACTIVE_HIGH>; /* PD20 (PCIE_PWR_EN) */
+		enable-active-high;
+	};
+
 	leds {
 		compatible = "gpio-leds";
 
@@ -218,6 +227,22 @@
 				regulator-max-microvolt = <1160000>;
 				regulator-always-on;
 			};
+
+			reg_dcdc8: dcdc8 {
+				regulator-name = "vcc-ufs-vccq";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <1200000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			reg_dldo6: dldo6 {
+				regulator-name = "vcc-ufs-vcc";
+				regulator-min-microvolt = <2500000>;
+				regulator-max-microvolt = <2950000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
 		};
 	};
 };
@@ -252,4 +277,18 @@
 
 &isp {
 	status = "okay";
+};
+
+&ufs {
+	vcc-supply = <&reg_dldo6>;
+	vccq-supply = <&reg_dcdc8>;
+	vccq2-supply = <&reg_dcdc8>;
+	status = "okay";
+};
+
+/* PCIe Gen 3 x1 FPC (PD20 PWR_EN, PD22 PERST#); enable when endpoint attached */
+&pcie {
+	vpcie3v3-supply = <&reg_pcie3v3>;
+	reset-gpios = <&pio 3 22 GPIO_ACTIVE_LOW>;
+	status = "disabled";
 };
