@@ -297,6 +297,7 @@ enum axp20x_variants {
 #define AXP8191_ELDO5OUT_VOL		0x3e
 #define AXP8191_ELDO6OUT_VOL		0x3f
 #define AXP8191_OFF_CTRL		0x55
+#define AXP8191_PWROK_RESTART_EN	BIT(3)
 #define AXP8191_RESTART			BIT(6)
 #define AXP8191_MAX_REG			0x91
 

@@ -60,6 +60,8 @@ struct sun55i_a523_csi {
 
 	unsigned int		parser_id;
 	unsigned int		dma_id;
+	unsigned int		vipp_ch;
+	unsigned int		dma_ch_off;
 
 	struct clk		*clock_bus;
 	struct clk		*clock_top;
@@ -72,9 +74,10 @@ sun55i_a523_csi_interrupt(int irq, void *private)
 {
 	struct sun6i_csi_device *csi_dev = private;
 	struct sun55i_a523_csi *a523 = csi_dev->priv;
+	u32 ch_off = a523->dma_ch_off;
 	u32 status;
 
-	status = readl(a523->dma_base + SUN55I_A523_CSI_DMA_CH0_INT_STA);
+	status = readl(a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_INT_STA);
 	if (!status)
 		return IRQ_NONE;
 
@@ -84,8 +87,8 @@ sun55i_a523_csi_interrupt(int irq, void *private)
 	if (status & SUN55I_A523_CSI_DMA_INT_VSYNC_TRIG)
 		sun6i_csi_capture_sync(csi_dev);
 
-	writel(status, a523->dma_base + SUN55I_A523_CSI_DMA_CH0_INT_STA);
-	readl(a523->dma_base + SUN55I_A523_CSI_DMA_CH0_INT_STA);
+	writel(status, a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_INT_STA);
+	readl(a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_INT_STA);
 
 	return IRQ_HANDLED;
 }
@@ -93,30 +96,33 @@ sun55i_a523_csi_interrupt(int irq, void *private)
 static void sun55i_a523_csi_irq_enable(struct sun6i_csi_device *csi_dev)
 {
 	struct sun55i_a523_csi *a523 = csi_dev->priv;
+	u32 ch_off = a523->dma_ch_off;
 	u32 value;
 
-	value = readl(a523->dma_base + SUN55I_A523_CSI_DMA_CH0_INT_EN);
+	value = readl(a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_INT_EN);
 	value |= SUN55I_A523_CSI_DMA_INT_VIDEO;
-	writel(value, a523->dma_base + SUN55I_A523_CSI_DMA_CH0_INT_EN);
+	writel(value, a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_INT_EN);
 }
 
 static void sun55i_a523_csi_irq_disable(struct sun6i_csi_device *csi_dev)
 {
 	struct sun55i_a523_csi *a523 = csi_dev->priv;
+	u32 ch_off = a523->dma_ch_off;
 	u32 value;
 
-	value = readl(a523->dma_base + SUN55I_A523_CSI_DMA_CH0_INT_EN);
+	value = readl(a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_INT_EN);
 	value &= ~SUN55I_A523_CSI_DMA_INT_ALL;
-	writel(value, a523->dma_base + SUN55I_A523_CSI_DMA_CH0_INT_EN);
+	writel(value, a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_INT_EN);
 }
 
 static void sun55i_a523_csi_irq_clear(struct sun6i_csi_device *csi_dev)
 {
 	struct sun55i_a523_csi *a523 = csi_dev->priv;
+	u32 ch_off = a523->dma_ch_off;
 
 	writel(SUN55I_A523_CSI_DMA_INT_ALL,
-	       a523->dma_base + SUN55I_A523_CSI_DMA_CH0_INT_STA);
-	readl(a523->dma_base + SUN55I_A523_CSI_DMA_CH0_INT_STA);
+	       a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_INT_STA);
+	readl(a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_INT_STA);
 }
 
 static int
@@ -384,7 +390,7 @@ sun55i_a523_csi_runtime_suspend(struct sun6i_csi_device *csi_dev)
 #define SUN55I_A523_VIPP_CLK_GATING_EN		BIT(0)
 #define SUN55I_A523_VIPP_CAP_EN			BIT(1)
 
-#define SUN55I_A523_VIPP_CH0_CTRL		0x040
+#define SUN55I_A523_VIPP_CH_CTRL(ch)		(0x040 + (ch) * 0x40)
 #define SUN55I_A523_VIPP_CHN_CAP_EN		BIT(0)
 #define SUN55I_A523_VIPP_BYPASS_MODE		BIT(4)
 
@@ -394,11 +400,22 @@ sun55i_a523_csi_capture_configure(struct sun6i_csi_device *csi_dev)
 	struct sun55i_a523_csi *a523 = csi_dev->priv;
 	unsigned int width, height;
 	u32 pixelformat;
+	u32 ch_off;
 	u32 stride;
 	u32 value;
 
 	sun6i_csi_capture_dimensions(csi_dev, &width, &height);
 	sun6i_csi_capture_format(csi_dev, &pixelformat, NULL);
+
+	/*
+	 * In TDM200 offline NV12 mode, ISP0 tags virtual channel 0 (CSI-R) and
+	 * virtual channel 1 (CSI-L), which VIPP[dma_id] and BK[dma_id] demux
+	 * using virtual channel register bank ch = dma_id (stride 0x200 in BK,
+	 * 0x40 in VIPP). RAW10 bypass always uses ch = 0.
+	 */
+	a523->vipp_ch = (pixelformat == V4L2_PIX_FMT_NV12) ? a523->dma_id : 0;
+	a523->dma_ch_off = a523->vipp_ch * 0x200;
+	ch_off = a523->dma_ch_off;
 
 	switch (pixelformat) {
 	case V4L2_PIX_FMT_SBGGR10:
@@ -421,17 +438,17 @@ sun55i_a523_csi_capture_configure(struct sun6i_csi_device *csi_dev)
 		return;
 	}
 
-	writel(value, a523->dma_base + SUN55I_A523_CSI_DMA_CH0_CFG);
+	writel(value, a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_CFG);
 
 	writel(width << 16,
-	       a523->dma_base + SUN55I_A523_CSI_DMA_CH0_HSIZE);
+	       a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_HSIZE);
 	writel(height << 16,
-	       a523->dma_base + SUN55I_A523_CSI_DMA_CH0_VSIZE);
+	       a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_VSIZE);
 
 	writel((stride << 16) | stride,
-	       a523->dma_base + SUN55I_A523_CSI_DMA_CH0_BUF_LEN);
+	       a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_BUF_LEN);
 	writel((height << 16) | width,
-	       a523->dma_base + SUN55I_A523_CSI_DMA_CH0_FLIP_SIZE);
+	       a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_FLIP_SIZE);
 }
 
 static void
@@ -442,21 +459,23 @@ sun55i_a523_csi_buffer_configure(struct sun6i_csi_device *csi_dev,
 	struct vb2_buffer *vb2_buffer = &csi_buffer->v4l2_buffer.vb2_buf;
 	unsigned int width, height;
 	u32 pixelformat;
+	u32 ch_off;
 	dma_addr_t address;
+
+	sun6i_csi_capture_dimensions(csi_dev, &width, &height);
+	sun6i_csi_capture_format(csi_dev, &pixelformat, NULL);
+	ch_off = (pixelformat == V4L2_PIX_FMT_NV12) ? (a523->dma_id * 0x200) : 0;
 
 	address = vb2_dma_contig_plane_dma_addr(vb2_buffer, 0);
 
 	writel(address >> 2,
-	       a523->dma_base + SUN55I_A523_CSI_DMA_CH0_F0_BUFA);
-
-	sun6i_csi_capture_dimensions(csi_dev, &width, &height);
-	sun6i_csi_capture_format(csi_dev, &pixelformat, NULL);
+	       a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_F0_BUFA);
 
 	if (pixelformat == V4L2_PIX_FMT_NV12) {
 		dma_addr_t uv_address = address + width * height;
 
 		writel(uv_address >> 2,
-		       a523->dma_base + SUN55I_A523_CSI_DMA_CH0_F1_BUFA);
+		       a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_F1_BUFA);
 	}
 }
 
@@ -521,17 +540,30 @@ sun55i_a523_csi_bridge_configure(struct sun6i_csi_device *csi_dev,
 
 	/*
 	 * ISP0 (0x05900000) is the real hardware ISP 602 (requires CLK_ISP).
+	 * In TDM200 offline mode, dma_id 0 routes parser -> ISP0_IN0 (TDM RX0)
+	 * -> VIPP0 (ISP0 ch0), and dma_id 1 routes parser -> ISP0_IN1 (TDM RX1)
+	 * -> VIPP1 (ISP0 ch1).
 	 * ISP1..ISP3 are direct RAW bypass channels in CSIC TOP, so RAW capture
 	 * uses ISP[dma_id + 1] (ISP1 for BK0, ISP2 for BK1) and stays decoupled
 	 * from sun60i-isp clock gating.
 	 */
-	isp_id = (pixelformat == V4L2_PIX_FMT_NV12) ? 0 : (a523->dma_id + 1);
-
-	/* Route parser_id ch0 -> ISP[isp_id] in0 -> VIPP[dma_id] -> DMA[dma_id]. */
-	writel(a523->parser_id * 4,
-	       a523->top_base + SUN55I_A523_CSI_TOP_ISP0_IN0 + isp_id * 0x10);
-	writel(isp_id * 4,
-	       a523->top_base + SUN55I_A523_CSI_TOP_VIPP0_IN + a523->dma_id * 4);
+	if (pixelformat == V4L2_PIX_FMT_NV12) {
+		writel(a523->parser_id * 4,
+		       a523->top_base + SUN55I_A523_CSI_TOP_ISP0_IN0 +
+		       a523->dma_id * 4);
+		/* Both VIPP0 and VIPP1 receive ISP0 TX0 (0); virtual ch is demuxed in VIPP/BK */
+		writel(0,
+		       a523->top_base + SUN55I_A523_CSI_TOP_VIPP0_IN +
+		       a523->dma_id * 4);
+	} else {
+		isp_id = a523->dma_id + 1;
+		writel(a523->parser_id * 4,
+		       a523->top_base + SUN55I_A523_CSI_TOP_ISP0_IN0 +
+		       isp_id * 0x10);
+		writel(isp_id * 4,
+		       a523->top_base + SUN55I_A523_CSI_TOP_VIPP0_IN +
+		       a523->dma_id * 4);
+	}
 
 	/* Progressive RAW input on MCSI channel 0. */
 	writel(0, a523->parser_base + SUN55I_A523_CSI_PRS_MCSI_IF_CFG);
@@ -558,30 +590,30 @@ static void sun55i_a523_csi_bridge_enable(struct sun6i_csi_device *csi_dev)
 	use_sync_isp = sync_isp_clk && pixelformat == V4L2_PIX_FMT_NV12;
 
 	/*
+	 * Enable CSI TOP module, optional async bridge, and max MBUS requests.
 	 * Per A733 User Manual §16.1.6.1: when CLK_ISP == CLK_CSI (both 600 MHz),
 	 * bypass the async bridge (ISP_BRIDGE_EN = 0) and clock parser/post from
-	 * CLK_ISP (MCSI_CLK_MODE = 0, MCSI_POST_CLK_MODE = 0).
+	 * CLK_ISP (MCSI_CLK_MODE = 0, MCSI_POST_CLK_MODE = 0). Only switch
+	 * CCU_MODE on the 0 -> 1 transition while the CSI bus is idle.
 	 */
-	if (use_sync_isp) {
-		value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
-		value &= ~(SUN55I_A523_CSI_CCU_MCSI_CLK_MODE |
-			   SUN55I_A523_CSI_CCU_MCSI_POST_CLK_MODE);
-		value |= SUN55I_A523_CSI_CCU_CLK_GATING_DISABLE;
-		writel(value, a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
-		readl(a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
-	}
-
-	/* Enable CSI TOP module, optional async bridge, and max MBUS requests */
 	if (atomic_inc_return(&sun55i_a523_csi_top_refcount) == 1) {
-		if (use_sync_isp)
+		if (use_sync_isp) {
+			value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
+			value &= ~(SUN55I_A523_CSI_CCU_MCSI_CLK_MODE |
+				   SUN55I_A523_CSI_CCU_MCSI_POST_CLK_MODE);
+			value |= SUN55I_A523_CSI_CCU_CLK_GATING_DISABLE;
+			writel(value, a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
+			readl(a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
+
 			writel(SUN55I_A523_CSI_TOP_EN,
 			       a523->top_base + SUN55I_A523_CSI_TOP_EN_REG);
-		else
+		} else {
 			writel(SUN55I_A523_CSI_TOP_EN |
 			       SUN55I_A523_CSI_TOP_ISP_BRIDGE_EN |
 			       SUN55I_A523_CSI_TOP_ISP_F2S0_BRIDGE_EN |
 			       SUN55I_A523_CSI_TOP_ISP_S0F2_BRIDGE_EN,
 			       a523->top_base + SUN55I_A523_CSI_TOP_EN_REG);
+		}
 		writel(0x000f0f0f, a523->top_base + SUN55I_A523_CSI_TOP_MBUS_REQ_MAX);
 	}
 
@@ -589,16 +621,16 @@ static void sun55i_a523_csi_bridge_enable(struct sun6i_csi_device *csi_dev)
 	value |= SUN55I_A523_CSI_DMA_EN;
 	writel(value, a523->dma_base + SUN55I_A523_CSI_DMA_TOP_EN);
 
-	value = readl(a523->dma_base + SUN55I_A523_CSI_DMA_CH0_EN);
+	value = readl(a523->dma_base + a523->dma_ch_off + SUN55I_A523_CSI_DMA_CH0_EN);
 	value |= SUN55I_A523_CSI_DMA_EN;
-	writel(value, a523->dma_base + SUN55I_A523_CSI_DMA_CH0_EN);
+	writel(value, a523->dma_base + a523->dma_ch_off + SUN55I_A523_CSI_DMA_CH0_EN);
 
 	/* Enable VIPP in bypass mode for ISP NV12 path only (RAW10 bypasses ISP/VIPP) */
 	if (a523->vipp_base && pixelformat == V4L2_PIX_FMT_NV12) {
 		writel(SUN55I_A523_VIPP_CLK_GATING_EN | SUN55I_A523_VIPP_CAP_EN,
 		       a523->vipp_base + SUN55I_A523_VIPP_TOP_EN);
 		writel(SUN55I_A523_VIPP_CHN_CAP_EN | SUN55I_A523_VIPP_BYPASS_MODE,
-		       a523->vipp_base + SUN55I_A523_VIPP_CH0_CTRL);
+		       a523->vipp_base + SUN55I_A523_VIPP_CH_CTRL(a523->vipp_ch));
 	}
 
 	/* Tina/vendor parser reset toggle sequence */
@@ -616,16 +648,16 @@ static void sun55i_a523_csi_bridge_disable(struct sun6i_csi_device *csi_dev)
 	struct sun55i_a523_csi *a523 = csi_dev->priv;
 	u32 value;
 
-	value = readl(a523->dma_base + SUN55I_A523_CSI_DMA_CH0_EN);
+	value = readl(a523->dma_base + a523->dma_ch_off + SUN55I_A523_CSI_DMA_CH0_EN);
 	value &= ~SUN55I_A523_CSI_DMA_EN;
-	writel(value, a523->dma_base + SUN55I_A523_CSI_DMA_CH0_EN);
+	writel(value, a523->dma_base + a523->dma_ch_off + SUN55I_A523_CSI_DMA_CH0_EN);
 
 	value = readl(a523->dma_base + SUN55I_A523_CSI_DMA_TOP_EN);
 	value &= ~SUN55I_A523_CSI_DMA_EN;
 	writel(value, a523->dma_base + SUN55I_A523_CSI_DMA_TOP_EN);
 
 	if (a523->vipp_base) {
-		writel(0, a523->vipp_base + SUN55I_A523_VIPP_CH0_CTRL);
+		writel(0, a523->vipp_base + SUN55I_A523_VIPP_CH_CTRL(a523->vipp_ch));
 		writel(0, a523->vipp_base + SUN55I_A523_VIPP_TOP_EN);
 	}
 

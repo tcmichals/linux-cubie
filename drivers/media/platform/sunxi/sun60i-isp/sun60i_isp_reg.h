@@ -25,7 +25,19 @@
 #define ISP_VER_SMALL_MASK		GENMASK(11, 0)
 #define ISP_VER_BIG_MASK		GENMASK(23, 12)
 
-/* AHB Configuration Registers (Offset: +0x0020) */
+/* AHB Configuration Registers (ch0: +0x0020, ch1: +0x0050, stride 0x30) */
+#define ISP_AHB_STRIDE			0x0030
+#define ISP_AHB_BASE(ch)		(0x0020 + (ch) * ISP_AHB_STRIDE)
+#define ISP_CH_AHB_CFG0(ch)		(ISP_AHB_BASE(ch) + 0x00)
+#define ISP_CH_LOAD_ADDR(ch)		(ISP_AHB_BASE(ch) + 0x04)
+#define ISP_CH_INT_BYPASS(ch)		(ISP_AHB_BASE(ch) + 0x08)
+#define ISP_CH_INT_STATUS(ch)		(ISP_AHB_BASE(ch) + 0x0c)
+#define ISP_CH_INTER_STAT0(ch)		(ISP_AHB_BASE(ch) + 0x10)
+#define ISP_CH_INTER_STAT1(ch)		(ISP_AHB_BASE(ch) + 0x14)
+#define ISP_CH_INTER_STAT2(ch)		(ISP_AHB_BASE(ch) + 0x18)
+#define ISP_CH_SAVE_ADDR(ch)		(ISP_AHB_BASE(ch) + 0x1c)
+#define ISP_CH_SAVE_LOAD_ADDR(ch)	(ISP_AHB_BASE(ch) + 0x20)
+
 #define ISP_AHB_CFG0_REG		0x0020
 #define ISP_AHB_CAP_EN			BIT(0)
 #define ISP_AHB_PARA_READY		BIT(1)

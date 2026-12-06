@@ -1495,6 +1495,14 @@ int axp20x_device_probe(struct axp20x_dev *axp20x)
 
 	if (axp20x->variant == AXP8191_ID) {
 		/*
+		 * Enable PMIC restart when the SoC pulls AP-RESET/PWROK low
+		 * (AXP318W/AXP8191 REG 55H bit 3) so SoC watchdog resets
+		 * cleanly cycle the board.
+		 */
+		regmap_set_bits(axp20x->regmap, AXP8191_OFF_CTRL,
+				AXP8191_PWROK_RESTART_EN);
+
+		/*
 		 * Keep the parent I2C adapter runtime-active so atomic I2C
 		 * transfers succeed during SYS_OFF_MODE_RESTART / POWER_OFF.
 		 */

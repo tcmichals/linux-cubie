@@ -1086,6 +1086,14 @@
 						remote-endpoint = <&mipi0_out_csi1>;
 					};
 				};
+
+				csi1_out: port@2 {
+					reg = <2>;
+
+					csi1_out_isp: endpoint {
+						remote-endpoint = <&isp_in_csi1>;
+					};
+				};
 			};
 		};
 
@@ -1095,8 +1103,9 @@
 			      <0x05908000 0x400>;
 			reg-names = "isp", "tdm";
 			interrupts = <GIC_SPI 129 IRQ_TYPE_LEVEL_HIGH>,
-				     <GIC_SPI 134 IRQ_TYPE_LEVEL_HIGH>;
-			interrupt-names = "isp", "tdm";
+				     <GIC_SPI 134 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 130 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "isp", "tdm", "isp1";
 			clocks = <&ccu CLK_ISP>,
 				 <&ccu CLK_MBUS_ISP>,
 				 <&ccu CLK_BUS_CSI>;
@@ -1114,6 +1123,21 @@
 
 					isp_in_csi: endpoint {
 						remote-endpoint = <&csi_out_isp>;
+					};
+				};
+			};
+
+			isp_ch1: channel@1 {
+				ports {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					port@0 {
+						reg = <0>;
+
+						isp_in_csi1: endpoint {
+							remote-endpoint = <&csi1_out_isp>;
+						};
 					};
 				};
 			};

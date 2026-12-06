@@ -285,13 +285,7 @@ static int sunxi_wdt_probe(struct platform_device *pdev)
 
 	watchdog_init_timeout(&sunxi_wdt->wdt_dev, timeout, dev);
 	watchdog_set_nowayout(&sunxi_wdt->wdt_dev, nowayout);
-	/*
-	 * On A733/A523 (key 0x16aa), WDT_SRST_REG provides a clean SoC hardware
-	 * reset; prioritize it above axp8191_restart (192) and PSCI (129) so
-	 * A7Z (AXP318) does not cut PMIC rails on warm reboot.
-	 */
-	watchdog_set_restart_priority(&sunxi_wdt->wdt_dev,
-				      sunxi_wdt->wdt_regs->wdt_key_val == 0x16aa0000 ? 200 : 128);
+	watchdog_set_restart_priority(&sunxi_wdt->wdt_dev, 128);
 
 	watchdog_set_drvdata(&sunxi_wdt->wdt_dev, sunxi_wdt);
 

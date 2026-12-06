@@ -2,6 +2,9 @@
 /*
  * Allwinner A733 / T527 Hardware Image Signal Processor (ISP 602) Driver
  *
+ * Supports dual virtual channels (ch0 / ch1) time-multiplexed through
+ * TDM200 offline mode with per-channel hardware AHB banks, params, and stats.
+ *
  * Copyright (c) 2026 Tim Michals <tcmichals@gmail.com>
  */
 
@@ -15,6 +18,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <linux/reset.h>
 #include <linux/spinlock.h>
 
@@ -154,110 +158,112 @@ static void sun60i_isp_apply_params(void *load,
 }
 
 /* Must be called with isp->lock held */
-static void sun60i_isp_stage_next_params(struct sun60i_isp_dev *isp)
+static void sun60i_isp_stage_next_params(struct sun60i_isp_ch *ch)
 {
 	struct sun60i_isp_meta_buf *mbuf;
 	struct sun60i_isp_params_cfg *cfg;
 	bool gamma_updated = false;
 	int next;
 
-	if (isp->params_pending || list_empty(&isp->params.buf_list))
+	if (ch->params_pending || list_empty(&ch->params.buf_list))
 		return;
 
-	mbuf = list_first_entry(&isp->params.buf_list,
+	mbuf = list_first_entry(&ch->params.buf_list,
 				struct sun60i_isp_meta_buf, list);
 	list_del(&mbuf->list);
 
 	cfg = vb2_plane_vaddr(&mbuf->vb.vb2_buf, 0);
 	if (cfg && vb2_get_plane_payload(&mbuf->vb.vb2_buf, 0) >= sizeof(*cfg)) {
-		next = isp->active_load_idx ^ 1;
-		memcpy(isp->load_buf[next], isp->load_buf[isp->active_load_idx],
+		next = ch->active_load_idx ^ 1;
+		memcpy(ch->load_buf[next], ch->load_buf[ch->active_load_idx],
 		       ISP_LOAD_DRAM_SIZE);
-		sun60i_isp_apply_params(isp->load_buf[next], cfg, &gamma_updated);
-		isp->params_pending = true;
-		isp->gamma_pending = gamma_updated;
+		sun60i_isp_apply_params(ch->load_buf[next], cfg, &gamma_updated);
+		ch->params_pending = true;
+		ch->gamma_pending = gamma_updated;
 	}
 
-	mbuf->vb.sequence = isp->frame_count;
+	mbuf->vb.sequence = ch->frame_count;
 	mbuf->vb.vb2_buf.timestamp = ktime_get_ns();
 	vb2_buffer_done(&mbuf->vb.vb2_buf, VB2_BUF_STATE_DONE);
 }
 
 static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 {
-	struct sun60i_isp_dev *isp = dev_id;
+	struct sun60i_isp_ch *ch = dev_id;
+	struct sun60i_isp_dev *isp = ch->isp;
+	unsigned int id = ch->id;
 	u32 status;
 
-	status = readl(isp->regs + ISP_INT_STATUS_REG);
+	status = readl(isp->regs + ISP_CH_INT_STATUS(id));
 	if (!status)
 		return IRQ_NONE;
 
-	writel(status, isp->regs + ISP_INT_STATUS_REG);
+	writel(status, isp->regs + ISP_CH_INT_STATUS(id));
 
 	spin_lock(&isp->lock);
 
 	if (status & ISP_IRQ_PARA_SAVE) {
-		isp->frame_count++;
+		ch->frame_count++;
 
-		if (!list_empty(&isp->stats.buf_list)) {
+		if (!list_empty(&ch->stats.buf_list)) {
 			struct sun60i_isp_meta_buf *sbuf;
 			struct sun60i_isp_stat_buffer *dst;
 
-			sbuf = list_first_entry(&isp->stats.buf_list,
+			sbuf = list_first_entry(&ch->stats.buf_list,
 						struct sun60i_isp_meta_buf, list);
 			list_del(&sbuf->list);
 
 			dst = vb2_plane_vaddr(&sbuf->vb.vb2_buf, 0);
 			if (dst) {
 				dst->version = SUN60I_ISP_STAT_API_V1;
-				dst->frame_id = (u32)isp->frame_count;
+				dst->frame_id = (u32)ch->frame_count;
 				memcpy(dst->ae,
-				       (u8 *)isp->save_buf + ISP_SAVE_STAT_AE_OFS,
+				       (u8 *)ch->save_buf + ISP_SAVE_STAT_AE_OFS,
 				       SUN60I_ISP_STAT_AE_SIZE);
 				memcpy(dst->awb,
-				       (u8 *)isp->save_buf + ISP_SAVE_STAT_AWB_OFS,
+				       (u8 *)ch->save_buf + ISP_SAVE_STAT_AWB_OFS,
 				       SUN60I_ISP_STAT_AWB_SIZE);
 				memcpy(dst->hist0,
-				       (u8 *)isp->save_buf + ISP_SAVE_STAT_HIST0_OFS,
+				       (u8 *)ch->save_buf + ISP_SAVE_STAT_HIST0_OFS,
 				       SUN60I_ISP_STAT_HIST0_SIZE);
 				vb2_set_plane_payload(&sbuf->vb.vb2_buf, 0,
 						      sizeof(*dst));
 			}
-			sbuf->vb.sequence = isp->frame_count - 1;
+			sbuf->vb.sequence = ch->frame_count - 1;
 			sbuf->vb.vb2_buf.timestamp = ktime_get_ns();
 			vb2_buffer_done(&sbuf->vb.vb2_buf, VB2_BUF_STATE_DONE);
 		}
 	}
 
 	if (status & ISP_IRQ_PARA_LOAD) {
-		u32 val = readl(isp->regs + ISP_AHB_CFG0_REG);
+		u32 val = readl(isp->regs + ISP_CH_AHB_CFG0(id));
 
-		sun60i_isp_stage_next_params(isp);
-		if (isp->params_pending) {
-			int next = isp->active_load_idx ^ 1;
+		sun60i_isp_stage_next_params(ch);
+		if (ch->params_pending) {
+			int next = ch->active_load_idx ^ 1;
 
-			writel(isp->load_dma[next] >> 2,
-			       isp->regs + ISP_LOAD_ADDR_REG);
-			isp->active_load_idx = next;
-			isp->params_pending = false;
-			if (isp->gamma_pending) {
+			writel(ch->load_dma[next] >> 2,
+			       isp->regs + ISP_CH_LOAD_ADDR(id));
+			ch->active_load_idx = next;
+			ch->params_pending = false;
+			if (ch->gamma_pending) {
 				val |= ISP_AHB_GAMMA_UPDATE;
-				isp->gamma_pending = false;
+				ch->gamma_pending = false;
 			}
 		}
 		val |= ISP_AHB_PARA_READY;
-		writel(val, isp->regs + ISP_AHB_CFG0_REG);
+		writel(val, isp->regs + ISP_CH_AHB_CFG0(id));
 	}
 
 	spin_unlock(&isp->lock);
 
 	if (unlikely(status & ISP_IRQ_ERRORS)) {
 		dev_warn_ratelimited(isp->dev,
-				     "ISP IRQ error status: 0x%08x (inter0: 0x%08x, inter1: 0x%08x, inter2: 0x%08x)\n",
-				     status,
-				     readl(isp->regs + ISP_INTER_STATUS0_REG),
-				     readl(isp->regs + ISP_INTER_STATUS1_REG),
-				     readl(isp->regs + ISP_INTER_STATUS2_REG));
+				     "ISP ch%u IRQ error status: 0x%08x (inter0: 0x%08x, inter1: 0x%08x, inter2: 0x%08x)\n",
+				     id, status,
+				     readl(isp->regs + ISP_CH_INTER_STAT0(id)),
+				     readl(isp->regs + ISP_CH_INTER_STAT1(id)),
+				     readl(isp->regs + ISP_CH_INTER_STAT2(id)));
 	}
 
 	return IRQ_HANDLED;
@@ -283,22 +289,21 @@ static irqreturn_t sun60i_isp_tdm_irq_handler(int irq, void *dev_id)
 	struct sun60i_isp_dev *isp = dev_id;
 	u32 status, st0 = 0, st1 = 0;
 
-	spin_lock(&isp->lock);
 	if (!isp->tdm_active) {
-		spin_unlock(&isp->lock);
-		return IRQ_NONE;
+		writel(TDM_IRQ_ALL, isp->tdm_regs + TDM_INT_STATUS0_REG);
+		return IRQ_HANDLED;
 	}
 
 	status = readl(isp->tdm_regs + TDM_INT_STATUS0_REG);
-	if (!status) {
-		spin_unlock(&isp->lock);
+	if (!status)
 		return IRQ_NONE;
-	}
 
 	writel(status, isp->tdm_regs + TDM_INT_STATUS0_REG);
 
 	if (status & TDM_IRQ_RX0_FRM_DONE)
-		isp->tdm_rx0_frames++;
+		isp->ch[0].tdm_rx_frames++;
+	if (status & TDM_IRQ_RX1_FRM_DONE)
+		isp->ch[1].tdm_rx_frames++;
 	if (status & TDM_IRQ_TX_FRM_DONE)
 		isp->tdm_tx_frames++;
 
@@ -309,52 +314,54 @@ static irqreturn_t sun60i_isp_tdm_irq_handler(int irq, void *dev_id)
 			writel(st0, isp->tdm_regs + TDM_INTERNAL_STATUS0_REG);
 		if (st1)
 			writel(st1, isp->tdm_regs + TDM_INTERNAL_STATUS1_REG);
-	}
-	spin_unlock(&isp->lock);
 
-	if (unlikely(status & TDM_IRQ_ERRORS))
 		dev_warn_ratelimited(isp->dev,
-				     "TDM IRQ error status: 0x%08x (st0: 0x%08x, st1: 0x%08x)\n",
-				     status, st0, st1);
+				     "TDM IRQ error status=0x%08x st0=0x%08x st1=0x%08x rx0_fe=0x%08x rx1_fe=0x%08x\n",
+				     status, st0, st1,
+				     readl(isp->tdm_regs + TDM_RX_FRAME_ERR_REG(0)),
+				     readl(isp->tdm_regs + TDM_RX_FRAME_ERR_REG(1)));
+	}
 
 	return IRQ_HANDLED;
 }
 
-static void sun60i_isp_tdm_free_bufs(struct sun60i_isp_dev *isp)
+static void sun60i_isp_tdm_free_ch_bufs(struct sun60i_isp_ch *ch)
 {
+	struct sun60i_isp_dev *isp = ch->isp;
 	int i;
 
 	for (i = 0; i < TDM_OFFLINE_BUF_NUM; i++) {
-		if (isp->tdm_buf[i]) {
-			dma_free_coherent(isp->dev, isp->tdm_buf_size,
-					  isp->tdm_buf[i], isp->tdm_dma[i]);
-			isp->tdm_buf[i] = NULL;
-			isp->tdm_dma[i] = 0;
+		if (ch->tdm_buf[i]) {
+			dma_free_coherent(isp->dev, ch->tdm_buf_size,
+					  ch->tdm_buf[i], ch->tdm_dma[i]);
+			ch->tdm_buf[i] = NULL;
+			ch->tdm_dma[i] = 0;
 		}
 	}
-	isp->tdm_buf_size = 0;
+	ch->tdm_buf_size = 0;
 }
 
-static int sun60i_isp_tdm_alloc_bufs(struct sun60i_isp_dev *isp,
-				     u32 width, u32 height)
+static int sun60i_isp_tdm_alloc_ch_bufs(struct sun60i_isp_ch *ch,
+					u32 width, u32 height)
 {
-	size_t size;
+	struct sun60i_isp_dev *isp = ch->isp;
+	size_t stride, size;
 	int i;
 
 	/* Match vin_tdm.c TDM_RX_PKG_EN packed 10-bit buffer sizing */
-	size = ALIGN((size_t)width * 10, 512) * height / 8 + ALIGN(height, 64);
-	size = PAGE_ALIGN(size);
-	isp->tdm_buf_size = size;
+	stride = ALIGN(DIV_ROUND_UP(width * 10, 8), 32);
+	size = PAGE_ALIGN(stride * height + 4096);
+	ch->tdm_buf_size = size;
 
 	for (i = 0; i < TDM_OFFLINE_BUF_NUM; i++) {
-		isp->tdm_buf[i] = dma_alloc_coherent(isp->dev, size,
-						     &isp->tdm_dma[i],
-						     GFP_KERNEL);
-		if (!isp->tdm_buf[i]) {
+		ch->tdm_buf[i] = dma_alloc_coherent(isp->dev, size,
+						    &ch->tdm_dma[i],
+						    GFP_KERNEL);
+		if (!ch->tdm_buf[i]) {
 			dev_err(isp->dev,
-				"failed to allocate TDM offline buffer %d (%zu bytes)\n",
-				i, size);
-			sun60i_isp_tdm_free_bufs(isp);
+				"TDM ch%u failed to allocate buffer %d (%zu bytes)\n",
+				ch->id, i, size);
+			sun60i_isp_tdm_free_ch_bufs(ch);
 			return -ENOMEM;
 		}
 	}
@@ -363,15 +370,8 @@ static int sun60i_isp_tdm_alloc_bufs(struct sun60i_isp_dev *isp,
 }
 
 /* Must be called with isp->lock held */
-static void sun60i_isp_tdm_start(struct sun60i_isp_dev *isp)
+static void sun60i_isp_tdm_global_start(struct sun60i_isp_dev *isp)
 {
-	u32 width = isp->format.width;
-	u32 height = isp->format.height;
-	u32 bayer = sun60i_isp_mbus_to_bayer(isp->format.code);
-	u32 line_words = ALIGN(DIV_ROUND_UP(width * 10, 32), 8);
-	u32 cfg0;
-	int i;
-
 	/* Global TDM200 offline mode configuration (staged enable per vendor BSP) */
 	writel(TDM_TOP_EN, isp->tdm_regs + TDM_GLOBAL_CFG0_REG);
 	writel(TDM_TOP_EN | TDM_EN, isp->tdm_regs + TDM_GLOBAL_CFG0_REG);
@@ -408,57 +408,15 @@ static void sun60i_isp_tdm_start(struct sun60i_isp_dev *isp)
 		writel(TDM_IRQ_ENABLE_MASK,
 		       isp->tdm_regs + TDM_INT_BYPASS0_REG);
 
-	/* TDM RX0 geometry, FIFO depths, and packed line words */
-	writel(((height << TDM_RX_HEIGHT_SHIFT) & TDM_RX_HEIGHT_MASK) |
-	       ((width << TDM_RX_WIDTH_SHIFT) & TDM_RX_WIDTH_MASK),
-	       isp->tdm_regs + TDM_RX_CFG1_REG(0));
-	writel((TDM_OFFLINE_DATA_FIFO_DEPTH << TDM_RX_DATA_FIFO_DEPTH_SHIFT) |
-	       (TDM_OFFLINE_HEAD_FIFO_DEPTH << TDM_RX_HEAD_FIFO_DEPTH_SHIFT) |
-	       (line_words & TDM_RX_PKG_LINE_WORDS_MASK),
-	       isp->tdm_regs + TDM_RX_FIFO_DEPTH_REG(0));
-
-	/* Configure RX0 and enable RX0 before pushing DMA buffer addresses */
-	cfg0 = (TDM_INPUT_10BIT << TDM_RX_INPUT_BIT_SHIFT) |
-	       (bayer << TDM_RX_INPUT_FMT_SHIFT) |
-	       (TDM_DDRSIZE_512B << TDM_RX_MIN_DDR_SIZE_SHIFT) |
-	       ((TDM_OFFLINE_BUF_NUM - 1) << TDM_RX_BUF_NUM_SHIFT) |
-	       TDM_RX_PKG_EN | TDM_RX_TX_EN;
-	writel(cfg0 | TDM_RX_EN, isp->tdm_regs + TDM_RX_CFG0_REG(0));
-
-	for (i = 0; i < TDM_OFFLINE_BUF_NUM; i++)
-		writel(isp->tdm_dma[i] >> 2,
-		       isp->tdm_regs + TDM_RX_CFG2_REG(0));
-
-	/*
-	 * TDM200 requires TDM_RX_CAP_EN (bit 1) to be set in a separate write
-	 * after TDM_RX_EN (bit 0) is already asserted; writing both together
-	 * drops CAP_EN on A733 silicon.
-	 */
-	writel(cfg0 | TDM_RX_EN | TDM_RX_CAP_EN,
-	       isp->tdm_regs + TDM_RX_CFG0_REG(0));
-
-	isp->tdm_rx0_frames = 0;
 	isp->tdm_tx_frames = 0;
 	isp->tdm_active = true;
 }
 
 /* Must be called with isp->lock held */
-static void sun60i_isp_tdm_stop(struct sun60i_isp_dev *isp)
+static void sun60i_isp_tdm_global_stop(struct sun60i_isp_dev *isp)
 {
-	dev_info(isp->dev,
-		 "TDM stop: gcfg=0x%08x ist=0x%08x rx0_cfg=0x%08x rx0_fe=0x%08x rx0_st=0x%08x tx_cfg=0x%08x tx_st=0x%08x rx0_f=%llu tx_f=%llu isp_f=%llu\n",
-		 readl(isp->tdm_regs + TDM_GLOBAL_CFG0_REG),
-		 readl(isp->tdm_regs + TDM_INT_STATUS0_REG),
-		 readl(isp->tdm_regs + TDM_RX_CFG0_REG(0)),
-		 readl(isp->tdm_regs + TDM_RX_FRAME_ERR_REG(0)),
-		 readl(isp->tdm_regs + TDM_RX_STATUS_REG(0)),
-		 readl(isp->tdm_regs + TDM_TX_CFG0_REG),
-		 readl(isp->tdm_regs + TDM_TX_CTRL_ST_REG),
-		 isp->tdm_rx0_frames, isp->tdm_tx_frames, isp->frame_count);
-
 	writel(0, isp->tdm_regs + TDM_INT_BYPASS0_REG);
 	writel(TDM_IRQ_ALL, isp->tdm_regs + TDM_INT_STATUS0_REG);
-	writel(0, isp->tdm_regs + TDM_RX_CFG0_REG(0));
 	writel(0, isp->tdm_regs + TDM_TX_CFG0_REG);
 	writel(0, isp->tdm_regs + TDM_GLOBAL_CFG0_REG);
 	writel(0xffffffff, isp->tdm_regs + TDM_INTERNAL_STATUS0_REG);
@@ -466,10 +424,78 @@ static void sun60i_isp_tdm_stop(struct sun60i_isp_dev *isp)
 	isp->tdm_active = false;
 }
 
-static void sun60i_isp_init_load_buffer(struct sun60i_isp_dev *isp,
+/* Must be called with isp->lock held */
+static void sun60i_isp_tdm_rx_start(struct sun60i_isp_ch *ch)
+{
+	struct sun60i_isp_dev *isp = ch->isp;
+	unsigned int id = ch->id;
+	u32 width = ch->format.width;
+	u32 height = ch->format.height;
+	u32 bayer = sun60i_isp_mbus_to_bayer(ch->format.code);
+	u32 line_words = ALIGN(DIV_ROUND_UP(width * 10, 32), 8);
+	u32 cfg0;
+	int i;
+
+	/* TDM RX[id] geometry, FIFO depths, and packed line words */
+	writel(((height << TDM_RX_HEIGHT_SHIFT) & TDM_RX_HEIGHT_MASK) |
+	       ((width << TDM_RX_WIDTH_SHIFT) & TDM_RX_WIDTH_MASK),
+	       isp->tdm_regs + TDM_RX_CFG1_REG(id));
+	writel((TDM_OFFLINE_DATA_FIFO_DEPTH << TDM_RX_DATA_FIFO_DEPTH_SHIFT) |
+	       (TDM_OFFLINE_HEAD_FIFO_DEPTH << TDM_RX_HEAD_FIFO_DEPTH_SHIFT) |
+	       (line_words & TDM_RX_PKG_LINE_WORDS_MASK),
+	       isp->tdm_regs + TDM_RX_FIFO_DEPTH_REG(id));
+
+	/* Configure RX[id] and enable RX before pushing DMA buffer addresses */
+	cfg0 = (TDM_INPUT_10BIT << TDM_RX_INPUT_BIT_SHIFT) |
+	       (bayer << TDM_RX_INPUT_FMT_SHIFT) |
+	       (TDM_DDRSIZE_512B << TDM_RX_MIN_DDR_SIZE_SHIFT) |
+	       ((TDM_OFFLINE_BUF_NUM - 1) << TDM_RX_BUF_NUM_SHIFT) |
+	       TDM_RX_PKG_EN | TDM_RX_TX_EN;
+	writel(cfg0 | TDM_RX_EN, isp->tdm_regs + TDM_RX_CFG0_REG(id));
+
+	for (i = 0; i < TDM_OFFLINE_BUF_NUM; i++)
+		writel(ch->tdm_dma[i] >> 2,
+		       isp->tdm_regs + TDM_RX_CFG2_REG(id));
+
+	/*
+	 * TDM200 requires TDM_RX_CAP_EN (bit 1) to be set in a separate write
+	 * after TDM_RX_EN (bit 0) is already asserted; writing both together
+	 * drops CAP_EN on A733 silicon.
+	 */
+	writel(cfg0 | TDM_RX_EN | TDM_RX_CAP_EN,
+	       isp->tdm_regs + TDM_RX_CFG0_REG(id));
+
+	ch->tdm_rx_frames = 0;
+	ch->tdm_rx_active = true;
+}
+
+/* Must be called with isp->lock held */
+static void sun60i_isp_tdm_rx_stop(struct sun60i_isp_ch *ch)
+{
+	struct sun60i_isp_dev *isp = ch->isp;
+	unsigned int id = ch->id;
+
+	dev_info(isp->dev,
+		 "TDM ch%u stop: gcfg=0x%08x ist=0x%08x rx_cfg=0x%08x rx_fe=0x%08x rx_st=0x%08x tx_cfg=0x%08x tx_st=0x%08x rx_f=%llu tx_f=%llu isp_f=%llu\n",
+		 id,
+		 readl(isp->tdm_regs + TDM_GLOBAL_CFG0_REG),
+		 readl(isp->tdm_regs + TDM_INT_STATUS0_REG),
+		 readl(isp->tdm_regs + TDM_RX_CFG0_REG(id)),
+		 readl(isp->tdm_regs + TDM_RX_FRAME_ERR_REG(id)),
+		 readl(isp->tdm_regs + TDM_RX_STATUS_REG(id)),
+		 readl(isp->tdm_regs + TDM_TX_CFG0_REG),
+		 readl(isp->tdm_regs + TDM_TX_CTRL_ST_REG),
+		 ch->tdm_rx_frames, isp->tdm_tx_frames, ch->frame_count);
+
+	writel(0, isp->tdm_regs + TDM_RX_CFG0_REG(id));
+	ch->tdm_rx_active = false;
+}
+
+static void sun60i_isp_init_load_buffer(struct sun60i_isp_ch *ch,
 					u32 width, u32 height)
 {
-	u32 *load = isp->load_buf[0];
+	struct sun60i_isp_dev *isp = ch->isp;
+	u32 *load = ch->load_buf[0];
 	u32 val;
 
 	/* 1. Copy default register values */
@@ -485,13 +511,13 @@ static void sun60i_isp_init_load_buffer(struct sun60i_isp_dev *isp,
 
 	/* 3. Input Bayer format */
 	val = readl((u8 *)load + ISP_LOAD_GLOBAL_CFG0);
-	val = (val & ~0x7) | sun60i_isp_mbus_to_bayer(isp->format.code);
+	val = (val & ~0x7) | sun60i_isp_mbus_to_bayer(ch->format.code);
 	writel(val, (u8 *)load + ISP_LOAD_GLOBAL_CFG0);
 
 	/* Save-load buffer random seed format */
-	if (isp->save_load_buf) {
-		u32 *save_load = isp->save_load_buf;
-		u32 bayer = sun60i_isp_mbus_to_bayer(isp->format.code);
+	if (ch->save_load_buf) {
+		u32 *save_load = ch->save_load_buf;
+		u32 bayer = sun60i_isp_mbus_to_bayer(ch->format.code);
 
 		val = readl((u8 *)save_load + ISP_SAVE_LOAD_RANDOM_SEED);
 		val = (val & ~(0x7 << 28)) | (bayer << 28);
@@ -511,7 +537,7 @@ static void sun60i_isp_init_load_buffer(struct sun60i_isp_dev *isp,
 	/* 6. Channel 0: 10-bit input (bits 8:4 = 10) -> 12-bit internal (bits 20:16 = 12) */
 	writel(0x000c00a0, (u8 *)load + ISP_LOAD_CH0_EXPAND_CFG0);
 
-	/* 7. Clear D3D enable and enable Gamma + AE/AWB/HIST statistics */
+	/* 7. Clear D3D enable and enable Gamma + AE statistics (AWB is enabled in default table) */
 	val = readl((u8 *)load + ISP_LOAD_MODULE_BYPASS1);
 	val &= ~BIT(5);
 	val |= ISP_MOD1_GAMMA_EN | ISP_MOD1_AE_EN;
@@ -530,130 +556,50 @@ static void sun60i_isp_init_load_buffer(struct sun60i_isp_dev *isp,
 	}
 
 	/* 8. Clone into second load buffer for ping-pong safety */
-	memcpy(isp->load_buf[1], load, ISP_LOAD_DRAM_SIZE);
+	memcpy(ch->load_buf[1], load, ISP_LOAD_DRAM_SIZE);
 }
 
-static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
+static int sun60i_isp_hw_power_on(struct sun60i_isp_dev *isp)
 {
-	struct sun60i_isp_dev *isp = to_sun60i_isp(sd);
-	unsigned long flags;
-	u32 val;
 	int ret;
 
-	if (enable) {
-		bool use_tdm = isp->tdm_regs && tdm_offline;
-
-		if (use_tdm) {
-			ret = sun60i_isp_tdm_alloc_bufs(isp, isp->format.width,
-							isp->format.height);
-			if (ret)
-				return ret;
-		}
-
-		ret = pm_runtime_resume_and_get(isp->dev);
-		if (ret < 0)
-			goto err_tdm_bufs;
-
-		ret = clk_prepare_enable(isp->clk_bus);
-		if (ret)
-			goto err_pm;
-
-		ret = clk_prepare_enable(isp->clk_ram);
-		if (ret)
-			goto err_clk_bus;
-
-		ret = clk_prepare_enable(isp->clk_mod);
-		if (ret)
-			goto err_clk_ram;
-
-		if (isp->rst) {
-			ret = reset_control_deassert(isp->rst);
-			if (ret)
-				goto err_clk_mod;
-		}
-
-		spin_lock_irqsave(&isp->lock, flags);
-
-		sun60i_isp_init_load_buffer(isp, isp->format.width,
-					    isp->format.height);
-		isp->active_load_idx = 0;
-		isp->params_pending = false;
-		isp->gamma_pending = false;
-
-		/* Apply any pre-queued params buffer before frame 0 */
-		if (!list_empty(&isp->params.buf_list)) {
-			struct sun60i_isp_meta_buf *mbuf;
-			struct sun60i_isp_params_cfg *cfg;
-			bool dummy = false;
-
-			mbuf = list_first_entry(&isp->params.buf_list,
-						struct sun60i_isp_meta_buf, list);
-			list_del(&mbuf->list);
-			cfg = vb2_plane_vaddr(&mbuf->vb.vb2_buf, 0);
-			if (cfg && vb2_get_plane_payload(&mbuf->vb.vb2_buf, 0) >= sizeof(*cfg))
-				sun60i_isp_apply_params(isp->load_buf[0], cfg, &dummy);
-			mbuf->vb.sequence = 0;
-			mbuf->vb.vb2_buf.timestamp = ktime_get_ns();
-			vb2_buffer_done(&mbuf->vb.vb2_buf, VB2_BUF_STATE_DONE);
-		}
-
-		/* Configure base physical addresses (>> 2 shift required by hardware) */
-		writel(isp->save_dma >> 2, isp->regs + ISP_SAVE_ADDR_REG);
-		writel(isp->load_dma[0] >> 2, isp->regs + ISP_LOAD_ADDR_REG);
-		writel(isp->save_load_dma >> 2, isp->regs + ISP_SAVE_LOAD_ADDR_REG);
-
-		/* Clear pending IRQs and unmask operational and error interrupts */
-		writel(0xffffffff, isp->regs + ISP_INT_STATUS_REG);
-		writel(ISP_IRQ_ENABLE_MASK, isp->regs + ISP_INT_BYPASS_REG);
-
-		/* Configure TDM200 offline mode when enabled */
-		if (use_tdm)
-			sun60i_isp_tdm_start(isp);
-
-		/* Start ISP Top engine (staged enable -> mode -> cap_en per vendor BSP) */
-		val = ISP_TOP_EN;
-		writel(val, isp->regs + ISP_TOP_CFG0_REG);
-		if (use_tdm) {
-			val |= ISP_TOP_MODE_OFFLINE;
-			writel(val, isp->regs + ISP_TOP_CFG0_REG);
-		}
-		val |= ISP_TOP_CAP_EN;
-		writel(val, isp->regs + ISP_TOP_CFG0_REG);
-
-		/* Arm Gamma LUT and trigger capture start */
-		val = ISP_AHB_GAMMA_UPDATE | ISP_AHB_PARA_READY | ISP_AHB_CAP_EN;
-		writel(val, isp->regs + ISP_AHB_CFG0_REG);
-
-		isp->streaming = true;
-		isp->frame_count = 0;
-
-		spin_unlock_irqrestore(&isp->lock, flags);
-		return 0;
-
-err_clk_mod:
-		clk_disable_unprepare(isp->clk_mod);
-err_clk_ram:
-		clk_disable_unprepare(isp->clk_ram);
-err_clk_bus:
-		clk_disable_unprepare(isp->clk_bus);
-err_pm:
-		pm_runtime_put(isp->dev);
-err_tdm_bufs:
-		if (use_tdm)
-			sun60i_isp_tdm_free_bufs(isp);
+	ret = pm_runtime_resume_and_get(isp->dev);
+	if (ret < 0)
 		return ret;
+
+	ret = clk_prepare_enable(isp->clk_bus);
+	if (ret)
+		goto err_pm;
+
+	ret = clk_prepare_enable(isp->clk_ram);
+	if (ret)
+		goto err_clk_bus;
+
+	ret = clk_prepare_enable(isp->clk_mod);
+	if (ret)
+		goto err_clk_ram;
+
+	if (isp->rst) {
+		ret = reset_control_deassert(isp->rst);
+		if (ret)
+			goto err_clk_mod;
 	}
 
-	spin_lock_irqsave(&isp->lock, flags);
-	writel(0, isp->regs + ISP_AHB_CFG0_REG);
-	writel(0, isp->regs + ISP_INT_BYPASS_REG);
-	writel(0xffffffff, isp->regs + ISP_INT_STATUS_REG);
-	writel(0, isp->regs + ISP_TOP_CFG0_REG);
-	if (isp->tdm_active)
-		sun60i_isp_tdm_stop(isp);
-	isp->streaming = false;
-	spin_unlock_irqrestore(&isp->lock, flags);
+	return 0;
 
+err_clk_mod:
+	clk_disable_unprepare(isp->clk_mod);
+err_clk_ram:
+	clk_disable_unprepare(isp->clk_ram);
+err_clk_bus:
+	clk_disable_unprepare(isp->clk_bus);
+err_pm:
+	pm_runtime_put(isp->dev);
+	return ret;
+}
+
+static void sun60i_isp_hw_power_off(struct sun60i_isp_dev *isp)
+{
 	if (isp->rst)
 		reset_control_assert(isp->rst);
 
@@ -661,7 +607,139 @@ err_tdm_bufs:
 	clk_disable_unprepare(isp->clk_ram);
 	clk_disable_unprepare(isp->clk_bus);
 	pm_runtime_put(isp->dev);
-	sun60i_isp_tdm_free_bufs(isp);
+}
+
+static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
+{
+	struct sun60i_isp_ch *ch = to_sun60i_isp_ch(sd);
+	struct sun60i_isp_dev *isp = ch->isp;
+	unsigned int id = ch->id;
+	unsigned long flags;
+	u32 val;
+	int ret;
+
+	mutex_lock(&isp->stream_lock);
+
+	if (enable) {
+		bool use_tdm = isp->tdm_regs && tdm_offline;
+		bool first_stream = (isp->stream_count == 0);
+
+		if (ch->streaming) {
+			mutex_unlock(&isp->stream_lock);
+			return 0;
+		}
+
+		if (use_tdm) {
+			ret = sun60i_isp_tdm_alloc_ch_bufs(ch, ch->format.width,
+							   ch->format.height);
+			if (ret) {
+				mutex_unlock(&isp->stream_lock);
+				return ret;
+			}
+		}
+
+		if (first_stream) {
+			ret = sun60i_isp_hw_power_on(isp);
+			if (ret) {
+				if (use_tdm)
+					sun60i_isp_tdm_free_ch_bufs(ch);
+				mutex_unlock(&isp->stream_lock);
+				return ret;
+			}
+		}
+
+		spin_lock_irqsave(&isp->lock, flags);
+
+		sun60i_isp_init_load_buffer(ch, ch->format.width,
+					    ch->format.height);
+		ch->active_load_idx = 0;
+		ch->params_pending = false;
+		ch->gamma_pending = false;
+
+		/* Apply any pre-queued params buffer before frame 0 */
+		if (!list_empty(&ch->params.buf_list)) {
+			struct sun60i_isp_meta_buf *mbuf;
+			struct sun60i_isp_params_cfg *cfg;
+			bool dummy = false;
+
+			mbuf = list_first_entry(&ch->params.buf_list,
+						struct sun60i_isp_meta_buf, list);
+			list_del(&mbuf->list);
+			cfg = vb2_plane_vaddr(&mbuf->vb.vb2_buf, 0);
+			if (cfg && vb2_get_plane_payload(&mbuf->vb.vb2_buf, 0) >= sizeof(*cfg))
+				sun60i_isp_apply_params(ch->load_buf[0], cfg, &dummy);
+			mbuf->vb.sequence = 0;
+			mbuf->vb.vb2_buf.timestamp = ktime_get_ns();
+			vb2_buffer_done(&mbuf->vb.vb2_buf, VB2_BUF_STATE_DONE);
+		}
+
+		/* Configure per-channel base physical addresses (>> 2 shift) */
+		writel(ch->save_dma >> 2, isp->regs + ISP_CH_SAVE_ADDR(id));
+		writel(ch->load_dma[0] >> 2, isp->regs + ISP_CH_LOAD_ADDR(id));
+		writel(ch->save_load_dma >> 2,
+		       isp->regs + ISP_CH_SAVE_LOAD_ADDR(id));
+
+		/* Clear pending IRQs and unmask operational and error interrupts */
+		writel(0xffffffff, isp->regs + ISP_CH_INT_STATUS(id));
+		writel(ISP_IRQ_ENABLE_MASK, isp->regs + ISP_CH_INT_BYPASS(id));
+
+		/* Start global TDM200, then this channel's TDM200 RX, then ISP TOP */
+		if (first_stream && use_tdm)
+			sun60i_isp_tdm_global_start(isp);
+
+		if (use_tdm)
+			sun60i_isp_tdm_rx_start(ch);
+
+		if (first_stream) {
+			val = ISP_TOP_EN;
+			writel(val, isp->regs + ISP_TOP_CFG0_REG);
+			if (use_tdm) {
+				val |= ISP_TOP_MODE_OFFLINE;
+				writel(val, isp->regs + ISP_TOP_CFG0_REG);
+			}
+			val |= ISP_TOP_CAP_EN;
+			writel(val, isp->regs + ISP_TOP_CFG0_REG);
+		}
+
+		/* Arm Gamma LUT and trigger per-channel capture start */
+		val = ISP_AHB_GAMMA_UPDATE | ISP_AHB_PARA_READY | ISP_AHB_CAP_EN;
+		writel(val, isp->regs + ISP_CH_AHB_CFG0(id));
+
+		ch->streaming = true;
+		ch->frame_count = 0;
+		isp->stream_count++;
+
+		spin_unlock_irqrestore(&isp->lock, flags);
+		mutex_unlock(&isp->stream_lock);
+		return 0;
+	}
+
+	if (!ch->streaming) {
+		mutex_unlock(&isp->stream_lock);
+		return 0;
+	}
+
+	spin_lock_irqsave(&isp->lock, flags);
+	writel(0, isp->regs + ISP_CH_AHB_CFG0(id));
+	writel(0, isp->regs + ISP_CH_INT_BYPASS(id));
+	writel(0xffffffff, isp->regs + ISP_CH_INT_STATUS(id));
+	if (ch->tdm_rx_active)
+		sun60i_isp_tdm_rx_stop(ch);
+	ch->streaming = false;
+	isp->stream_count--;
+
+	if (isp->stream_count == 0) {
+		writel(0, isp->regs + ISP_TOP_CFG0_REG);
+		if (isp->tdm_active)
+			sun60i_isp_tdm_global_stop(isp);
+	}
+	spin_unlock_irqrestore(&isp->lock, flags);
+
+	if (isp->stream_count == 0)
+		sun60i_isp_hw_power_off(isp);
+
+	sun60i_isp_tdm_free_ch_bufs(ch);
+	mutex_unlock(&isp->stream_lock);
 
 	return 0;
 }
@@ -709,16 +787,17 @@ static int sun60i_isp_get_fmt(struct v4l2_subdev *sd,
 			      struct v4l2_subdev_state *state,
 			      struct v4l2_subdev_format *fmt)
 {
-	struct sun60i_isp_dev *isp = to_sun60i_isp(sd);
+	struct sun60i_isp_ch *ch = to_sun60i_isp_ch(sd);
 
 	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
 		struct v4l2_mbus_framefmt *try_fmt;
+
 		try_fmt = v4l2_subdev_state_get_format(state, fmt->pad);
 		if (!try_fmt)
 			return -EINVAL;
 		fmt->format = *try_fmt;
 	} else {
-		fmt->format = isp->format;
+		fmt->format = ch->format;
 		if (fmt->pad == SUN60I_ISP_PAD_SOURCE)
 			fmt->format.code = MEDIA_BUS_FMT_UYVY8_1X16;
 	}
@@ -730,19 +809,20 @@ static int sun60i_isp_set_fmt(struct v4l2_subdev *sd,
 			      struct v4l2_subdev_state *state,
 			      struct v4l2_subdev_format *fmt)
 {
-	struct sun60i_isp_dev *isp = to_sun60i_isp(sd);
+	struct sun60i_isp_ch *ch = to_sun60i_isp_ch(sd);
 
 	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
 		struct v4l2_mbus_framefmt *try_fmt;
+
 		try_fmt = v4l2_subdev_state_get_format(state, fmt->pad);
 		if (!try_fmt)
 			return -EINVAL;
 		*try_fmt = fmt->format;
 	} else {
 		if (fmt->pad == SUN60I_ISP_PAD_SINK) {
-			isp->format = fmt->format;
+			ch->format = fmt->format;
 		} else {
-			fmt->format = isp->format;
+			fmt->format = ch->format;
 			fmt->format.code = MEDIA_BUS_FMT_UYVY8_1X16;
 		}
 	}
@@ -898,12 +978,12 @@ static void sun60i_isp_params_buf_queue(struct vb2_buffer *vb)
 	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
 	struct sun60i_isp_meta_buf *mbuf =
 		container_of(vbuf, struct sun60i_isp_meta_buf, vb);
-	struct sun60i_isp_dev *isp = vb2_get_drv_priv(vb->vb2_queue);
+	struct sun60i_isp_ch *ch = vb2_get_drv_priv(vb->vb2_queue);
 	unsigned long flags;
 
-	spin_lock_irqsave(&isp->lock, flags);
-	list_add_tail(&mbuf->list, &isp->params.buf_list);
-	spin_unlock_irqrestore(&isp->lock, flags);
+	spin_lock_irqsave(&ch->isp->lock, flags);
+	list_add_tail(&mbuf->list, &ch->params.buf_list);
+	spin_unlock_irqrestore(&ch->isp->lock, flags);
 }
 
 static void sun60i_isp_stats_buf_queue(struct vb2_buffer *vb)
@@ -911,28 +991,28 @@ static void sun60i_isp_stats_buf_queue(struct vb2_buffer *vb)
 	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
 	struct sun60i_isp_meta_buf *mbuf =
 		container_of(vbuf, struct sun60i_isp_meta_buf, vb);
-	struct sun60i_isp_dev *isp = vb2_get_drv_priv(vb->vb2_queue);
+	struct sun60i_isp_ch *ch = vb2_get_drv_priv(vb->vb2_queue);
 	unsigned long flags;
 
-	spin_lock_irqsave(&isp->lock, flags);
-	list_add_tail(&mbuf->list, &isp->stats.buf_list);
-	spin_unlock_irqrestore(&isp->lock, flags);
+	spin_lock_irqsave(&ch->isp->lock, flags);
+	list_add_tail(&mbuf->list, &ch->stats.buf_list);
+	spin_unlock_irqrestore(&ch->isp->lock, flags);
 }
 
 static void sun60i_isp_meta_stop_streaming(struct vb2_queue *q)
 {
-	struct sun60i_isp_dev *isp = vb2_get_drv_priv(q);
+	struct sun60i_isp_ch *ch = vb2_get_drv_priv(q);
 	struct list_head *head = (q->type == V4L2_BUF_TYPE_META_OUTPUT) ?
-				 &isp->params.buf_list : &isp->stats.buf_list;
+				 &ch->params.buf_list : &ch->stats.buf_list;
 	struct sun60i_isp_meta_buf *mbuf, *tmp;
 	unsigned long flags;
 
-	spin_lock_irqsave(&isp->lock, flags);
+	spin_lock_irqsave(&ch->isp->lock, flags);
 	list_for_each_entry_safe(mbuf, tmp, head, list) {
 		list_del(&mbuf->list);
 		vb2_buffer_done(&mbuf->vb.vb2_buf, VB2_BUF_STATE_ERROR);
 	}
-	spin_unlock_irqrestore(&isp->lock, flags);
+	spin_unlock_irqrestore(&ch->isp->lock, flags);
 }
 
 static const struct vb2_ops sun60i_isp_params_vb2_ops = {
@@ -949,7 +1029,7 @@ static const struct vb2_ops sun60i_isp_stats_vb2_ops = {
 	.stop_streaming = sun60i_isp_meta_stop_streaming,
 };
 
-static int sun60i_isp_register_meta_node(struct sun60i_isp_dev *isp,
+static int sun60i_isp_register_meta_node(struct sun60i_isp_ch *ch,
 					 struct sun60i_isp_meta_node *node,
 					 bool is_params)
 {
@@ -960,7 +1040,7 @@ static int sun60i_isp_register_meta_node(struct sun60i_isp_dev *isp,
 	q->type = is_params ? V4L2_BUF_TYPE_META_OUTPUT :
 			      V4L2_BUF_TYPE_META_CAPTURE;
 	q->io_modes = VB2_MMAP | VB2_DMABUF;
-	q->drv_priv = isp;
+	q->drv_priv = ch;
 	q->ops = is_params ? &sun60i_isp_params_vb2_ops :
 			     &sun60i_isp_stats_vb2_ops;
 	q->mem_ops = &vb2_vmalloc_memops;
@@ -977,8 +1057,14 @@ static int sun60i_isp_register_meta_node(struct sun60i_isp_dev *isp,
 	if (ret)
 		return ret;
 
-	strscpy(vdev->name, is_params ? "sun60i-isp-params" : "sun60i-isp-stats",
-		sizeof(vdev->name));
+	if (ch->id == 0)
+		strscpy(vdev->name,
+			is_params ? "sun60i-isp-params" : "sun60i-isp-stats",
+			sizeof(vdev->name));
+	else
+		snprintf(vdev->name, sizeof(vdev->name), "sun60i-isp%u-%s",
+			 ch->id, is_params ? "params" : "stats");
+
 	vdev->vfl_type = VFL_TYPE_VIDEO;
 	vdev->vfl_dir = is_params ? VFL_DIR_TX : VFL_DIR_RX;
 	vdev->device_caps = (is_params ? V4L2_CAP_META_OUTPUT :
@@ -988,10 +1074,10 @@ static int sun60i_isp_register_meta_node(struct sun60i_isp_dev *isp,
 	vdev->fops = &sun60i_isp_meta_fops;
 	vdev->ioctl_ops = is_params ? &sun60i_isp_params_ioctl_ops :
 				      &sun60i_isp_stats_ioctl_ops;
-	vdev->v4l2_dev = isp->subdev.v4l2_dev;
+	vdev->v4l2_dev = ch->subdev.v4l2_dev;
 	vdev->queue = q;
 	vdev->lock = &node->lock;
-	video_set_drvdata(vdev, isp);
+	video_set_drvdata(vdev, ch);
 
 	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
 	if (ret) {
@@ -1001,12 +1087,12 @@ static int sun60i_isp_register_meta_node(struct sun60i_isp_dev *isp,
 
 	if (is_params)
 		ret = media_create_pad_link(&vdev->entity, 0,
-					    &isp->subdev.entity,
+					    &ch->subdev.entity,
 					    SUN60I_ISP_PAD_PARAMS,
 					    MEDIA_LNK_FL_ENABLED |
 					    MEDIA_LNK_FL_IMMUTABLE);
 	else
-		ret = media_create_pad_link(&isp->subdev.entity,
+		ret = media_create_pad_link(&ch->subdev.entity,
 					    SUN60I_ISP_PAD_STATS,
 					    &vdev->entity, 0,
 					    MEDIA_LNK_FL_ENABLED |
@@ -1023,18 +1109,18 @@ static int sun60i_isp_register_meta_node(struct sun60i_isp_dev *isp,
 
 static int sun60i_isp_subdev_registered(struct v4l2_subdev *sd)
 {
-	struct sun60i_isp_dev *isp = to_sun60i_isp(sd);
+	struct sun60i_isp_ch *ch = to_sun60i_isp_ch(sd);
 	int ret;
 
-	ret = sun60i_isp_register_meta_node(isp, &isp->params, true);
+	ret = sun60i_isp_register_meta_node(ch, &ch->params, true);
 	if (ret)
 		return ret;
 
-	ret = sun60i_isp_register_meta_node(isp, &isp->stats, false);
+	ret = sun60i_isp_register_meta_node(ch, &ch->stats, false);
 	if (ret) {
-		video_unregister_device(&isp->params.vdev);
-		media_entity_cleanup(&isp->params.vdev.entity);
-		isp->params.registered = false;
+		video_unregister_device(&ch->params.vdev);
+		media_entity_cleanup(&ch->params.vdev.entity);
+		ch->params.registered = false;
 		return ret;
 	}
 
@@ -1043,17 +1129,17 @@ static int sun60i_isp_subdev_registered(struct v4l2_subdev *sd)
 
 static void sun60i_isp_subdev_unregistered(struct v4l2_subdev *sd)
 {
-	struct sun60i_isp_dev *isp = to_sun60i_isp(sd);
+	struct sun60i_isp_ch *ch = to_sun60i_isp_ch(sd);
 
-	if (isp->stats.registered) {
-		video_unregister_device(&isp->stats.vdev);
-		media_entity_cleanup(&isp->stats.vdev.entity);
-		isp->stats.registered = false;
+	if (ch->stats.registered) {
+		video_unregister_device(&ch->stats.vdev);
+		media_entity_cleanup(&ch->stats.vdev.entity);
+		ch->stats.registered = false;
 	}
-	if (isp->params.registered) {
-		video_unregister_device(&isp->params.vdev);
-		media_entity_cleanup(&isp->params.vdev.entity);
-		isp->params.registered = false;
+	if (ch->params.registered) {
+		video_unregister_device(&ch->params.vdev);
+		media_entity_cleanup(&ch->params.vdev.entity);
+		ch->params.registered = false;
 	}
 }
 
@@ -1062,12 +1148,164 @@ static const struct v4l2_subdev_internal_ops sun60i_isp_internal_ops = {
 	.unregistered = sun60i_isp_subdev_unregistered,
 };
 
+static void sun60i_isp_free_ch_dma(struct sun60i_isp_ch *ch)
+{
+	struct device *dev = ch->isp->dev;
+
+	sun60i_isp_tdm_free_ch_bufs(ch);
+	if (ch->load_buf[0]) {
+		dma_free_coherent(dev, ISP_LOAD_DRAM_SIZE, ch->load_buf[0],
+				  ch->load_dma[0]);
+		ch->load_buf[0] = NULL;
+	}
+	if (ch->load_buf[1]) {
+		dma_free_coherent(dev, ISP_LOAD_DRAM_SIZE, ch->load_buf[1],
+				  ch->load_dma[1]);
+		ch->load_buf[1] = NULL;
+	}
+	if (ch->save_buf) {
+		dma_free_coherent(dev, ISP_SAVE_DRAM_SIZE, ch->save_buf,
+				  ch->save_dma);
+		ch->save_buf = NULL;
+	}
+	if (ch->save_load_buf) {
+		dma_free_coherent(dev, ISP_SAVE_LOAD_DRAM_SIZE,
+				  ch->save_load_buf, ch->save_load_dma);
+		ch->save_load_buf = NULL;
+	}
+}
+
+static int sun60i_isp_setup_channel(struct platform_device *pdev,
+				    struct sun60i_isp_dev *isp,
+				    unsigned int id)
+{
+	struct device *dev = isp->dev;
+	struct sun60i_isp_ch *ch = &isp->ch[id];
+	struct fwnode_handle *fwnode = NULL;
+	int ret;
+
+	ch->isp = isp;
+	ch->id = id;
+	mutex_init(&ch->params.lock);
+	mutex_init(&ch->stats.lock);
+	INIT_LIST_HEAD(&ch->params.buf_list);
+	INIT_LIST_HEAD(&ch->stats.buf_list);
+
+	if (id == 0) {
+		fwnode = dev_fwnode(dev);
+	} else {
+		struct device_node *np;
+
+		np = of_get_child_by_name(dev->of_node, "channel");
+		if (!np)
+			return 0;
+		fwnode = of_fwnode_handle(np);
+	}
+
+	if (id == 0)
+		ch->irq = platform_get_irq(pdev, 0);
+	else
+		ch->irq = platform_get_irq_byname_optional(pdev, "isp1");
+
+	if (ch->irq < 0) {
+		if (id > 0)
+			fwnode_handle_put(fwnode);
+		if (id > 0 && ch->irq == -ENXIO)
+			return 0;
+		return ch->irq;
+	}
+
+	ret = devm_request_irq(dev, ch->irq, sun60i_isp_irq_handler,
+			       IRQF_SHARED, dev_name(dev), ch);
+	if (ret) {
+		if (id > 0)
+			fwnode_handle_put(fwnode);
+		return dev_err_probe(dev, ret, "failed to request isp ch%u irq\n", id);
+	}
+
+	ch->load_buf[0] = dma_alloc_coherent(dev, ISP_LOAD_DRAM_SIZE,
+					     &ch->load_dma[0], GFP_KERNEL);
+	ch->load_buf[1] = dma_alloc_coherent(dev, ISP_LOAD_DRAM_SIZE,
+					     &ch->load_dma[1], GFP_KERNEL);
+	ch->save_buf = dma_alloc_coherent(dev, ISP_SAVE_DRAM_SIZE,
+					  &ch->save_dma, GFP_KERNEL);
+	ch->save_load_buf = dma_alloc_coherent(dev, ISP_SAVE_LOAD_DRAM_SIZE,
+					       &ch->save_load_dma, GFP_KERNEL);
+	if (!ch->load_buf[0] || !ch->load_buf[1] ||
+	    !ch->save_buf || !ch->save_load_buf) {
+		if (id > 0)
+			fwnode_handle_put(fwnode);
+		sun60i_isp_free_ch_dma(ch);
+		return -ENOMEM;
+	}
+
+	v4l2_subdev_init(&ch->subdev, &sun60i_isp_subdev_ops);
+	ch->subdev.internal_ops = &sun60i_isp_internal_ops;
+	ch->subdev.owner = THIS_MODULE;
+	ch->subdev.dev = dev;
+	ch->subdev.fwnode = fwnode;
+	if (id == 0)
+		strscpy(ch->subdev.name, SUN60I_ISP_NAME, sizeof(ch->subdev.name));
+	else
+		snprintf(ch->subdev.name, sizeof(ch->subdev.name), "%s-ch%u",
+			 SUN60I_ISP_NAME, id);
+	ch->subdev.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
+
+	ch->pads[SUN60I_ISP_PAD_SINK].flags = MEDIA_PAD_FL_SINK;
+	ch->pads[SUN60I_ISP_PAD_SOURCE].flags = MEDIA_PAD_FL_SOURCE;
+	ch->pads[SUN60I_ISP_PAD_PARAMS].flags = MEDIA_PAD_FL_SINK;
+	ch->pads[SUN60I_ISP_PAD_STATS].flags = MEDIA_PAD_FL_SOURCE;
+	ch->subdev.entity.function = MEDIA_ENT_F_PROC_VIDEO_ISP;
+
+	ret = media_entity_pads_init(&ch->subdev.entity, SUN60I_ISP_NUM_PADS,
+				     ch->pads);
+	if (ret) {
+		if (id > 0)
+			fwnode_handle_put(fwnode);
+		sun60i_isp_free_ch_dma(ch);
+		return ret;
+	}
+
+	/* Default 1080p format */
+	ch->format.width = 1920;
+	ch->format.height = 1080;
+	ch->format.code = MEDIA_BUS_FMT_SGBRG10_1X10;
+	ch->format.field = V4L2_FIELD_NONE;
+
+	ret = v4l2_async_register_subdev(&ch->subdev);
+	if (ret) {
+		dev_err(dev, "failed to register v4l2 async subdev ch%u: %d\n",
+			id, ret);
+		media_entity_cleanup(&ch->subdev.entity);
+		if (id > 0)
+			fwnode_handle_put(fwnode);
+		sun60i_isp_free_ch_dma(ch);
+		return ret;
+	}
+
+	ch->registered = true;
+	return 0;
+}
+
+static void sun60i_isp_cleanup_channel(struct sun60i_isp_ch *ch)
+{
+	if (!ch->registered)
+		return;
+
+	v4l2_async_unregister_subdev(&ch->subdev);
+	media_entity_cleanup(&ch->subdev.entity);
+	if (ch->subdev.fwnode && ch->subdev.fwnode != dev_fwnode(ch->isp->dev))
+		fwnode_handle_put(ch->subdev.fwnode);
+	sun60i_isp_free_ch_dma(ch);
+	ch->registered = false;
+}
+
 static int sun60i_isp_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct sun60i_isp_dev *isp;
 	struct resource *res;
-	int ret;
+	int ret, i;
 
 	isp = devm_kzalloc(dev, sizeof(*isp), GFP_KERNEL);
 	if (!isp)
@@ -1075,10 +1313,7 @@ static int sun60i_isp_probe(struct platform_device *pdev)
 
 	isp->dev = dev;
 	spin_lock_init(&isp->lock);
-	mutex_init(&isp->params.lock);
-	mutex_init(&isp->stats.lock);
-	INIT_LIST_HEAD(&isp->params.buf_list);
-	INIT_LIST_HEAD(&isp->stats.buf_list);
+	mutex_init(&isp->stream_lock);
 
 	isp->variant = of_device_get_match_data(dev);
 
@@ -1101,25 +1336,16 @@ static int sun60i_isp_probe(struct platform_device *pdev)
 	isp->clk_mod = devm_clk_get(dev, "mod");
 	if (IS_ERR(isp->clk_mod))
 		return dev_err_probe(dev, PTR_ERR(isp->clk_mod),
-				      "failed to get mod clock\n");
+				     "failed to get mod clock\n");
 
 	isp->clk_ram = devm_clk_get(dev, "ram");
 	if (IS_ERR(isp->clk_ram))
 		return dev_err_probe(dev, PTR_ERR(isp->clk_ram),
-				      "failed to get ram clock\n");
+				     "failed to get ram clock\n");
 
 	isp->rst = devm_reset_control_get_optional_shared(dev, NULL);
 	if (IS_ERR(isp->rst))
 		return PTR_ERR(isp->rst);
-
-	isp->irq = platform_get_irq(pdev, 0);
-	if (isp->irq < 0)
-		return isp->irq;
-
-	ret = devm_request_irq(dev, isp->irq, sun60i_isp_irq_handler,
-			       IRQF_SHARED, dev_name(dev), isp);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to request irq\n");
 
 	isp->tdm_irq = -ENXIO;
 	if (isp->tdm_regs) {
@@ -1144,44 +1370,16 @@ static int sun60i_isp_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to set 32-bit DMA mask\n");
 
-	/* Allocate coherent parameter buffers */
-	isp->load_buf[0] = dma_alloc_coherent(dev, ISP_LOAD_DRAM_SIZE,
-					      &isp->load_dma[0], GFP_KERNEL);
-	isp->load_buf[1] = dma_alloc_coherent(dev, ISP_LOAD_DRAM_SIZE,
-					      &isp->load_dma[1], GFP_KERNEL);
-	isp->save_buf = dma_alloc_coherent(dev, ISP_SAVE_DRAM_SIZE,
-					    &isp->save_dma, GFP_KERNEL);
-	isp->save_load_buf = dma_alloc_coherent(dev, ISP_SAVE_LOAD_DRAM_SIZE,
-						&isp->save_load_dma, GFP_KERNEL);
-
-	if (!isp->load_buf[0] || !isp->load_buf[1] ||
-	    !isp->save_buf || !isp->save_load_buf) {
-		ret = -ENOMEM;
-		goto err_free_dma;
-	}
-
 	platform_set_drvdata(pdev, isp);
 	pm_runtime_enable(dev);
 
 	/* Probe silicon hardware version */
-	ret = pm_runtime_resume_and_get(dev);
+	ret = sun60i_isp_hw_power_on(isp);
 	if (!ret) {
-		clk_prepare_enable(isp->clk_bus);
-		clk_prepare_enable(isp->clk_ram);
-		clk_prepare_enable(isp->clk_mod);
-		if (isp->rst)
-			reset_control_deassert(isp->rst);
-
 		writel(ISP_TOP_VER_RD_EN, isp->regs + ISP_TOP_CFG0_REG);
 		isp->isp_ver = readl(isp->regs + ISP_VER_CFG_REG);
 		writel(0, isp->regs + ISP_TOP_CFG0_REG);
-
-		if (isp->rst)
-			reset_control_assert(isp->rst);
-		clk_disable_unprepare(isp->clk_mod);
-		clk_disable_unprepare(isp->clk_ram);
-		clk_disable_unprepare(isp->clk_bus);
-		pm_runtime_put(dev);
+		sun60i_isp_hw_power_off(isp);
 
 		dev_info(dev, "Allwinner Hardware ISP version: 0x%08x (rev %x.%x)\n",
 			 isp->isp_ver,
@@ -1189,77 +1387,30 @@ static int sun60i_isp_probe(struct platform_device *pdev)
 			 isp->isp_ver & 0xfff);
 	}
 
-	/* Initialize V4L2 Subdevice */
-	v4l2_subdev_init(&isp->subdev, &sun60i_isp_subdev_ops);
-	isp->subdev.internal_ops = &sun60i_isp_internal_ops;
-	isp->subdev.owner = THIS_MODULE;
-	isp->subdev.dev = dev;
-	strscpy(isp->subdev.name, SUN60I_ISP_NAME, sizeof(isp->subdev.name));
-	isp->subdev.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
-
-	isp->pads[SUN60I_ISP_PAD_SINK].flags = MEDIA_PAD_FL_SINK;
-	isp->pads[SUN60I_ISP_PAD_SOURCE].flags = MEDIA_PAD_FL_SOURCE;
-	isp->pads[SUN60I_ISP_PAD_PARAMS].flags = MEDIA_PAD_FL_SINK;
-	isp->pads[SUN60I_ISP_PAD_STATS].flags = MEDIA_PAD_FL_SOURCE;
-	isp->subdev.entity.function = MEDIA_ENT_F_PROC_VIDEO_ISP;
-
-	ret = media_entity_pads_init(&isp->subdev.entity, SUN60I_ISP_NUM_PADS,
-				     isp->pads);
-	if (ret)
-		goto err_pm_disable;
-
-	/* Default 1080p format */
-	isp->format.width = 1920;
-	isp->format.height = 1080;
-	isp->format.code = MEDIA_BUS_FMT_SGBRG10_1X10;
-	isp->format.field = V4L2_FIELD_NONE;
-
-	ret = v4l2_async_register_subdev(&isp->subdev);
-	if (ret) {
-		dev_err(dev, "failed to register v4l2 async subdev: %d\n", ret);
-		goto err_entity_cleanup;
+	for (i = 0; i < SUN60I_ISP_MAX_CH; i++) {
+		ret = sun60i_isp_setup_channel(pdev, isp, i);
+		if (ret)
+			goto err_cleanup_ch;
 	}
 
 	return 0;
 
-err_entity_cleanup:
-	media_entity_cleanup(&isp->subdev.entity);
-err_pm_disable:
+err_cleanup_ch:
+	while (--i >= 0)
+		sun60i_isp_cleanup_channel(&isp->ch[i]);
 	pm_runtime_disable(dev);
-err_free_dma:
-	if (isp->load_buf[0])
-		dma_free_coherent(dev, ISP_LOAD_DRAM_SIZE, isp->load_buf[0],
-				  isp->load_dma[0]);
-	if (isp->load_buf[1])
-		dma_free_coherent(dev, ISP_LOAD_DRAM_SIZE, isp->load_buf[1],
-				  isp->load_dma[1]);
-	if (isp->save_buf)
-		dma_free_coherent(dev, ISP_SAVE_DRAM_SIZE, isp->save_buf,
-				  isp->save_dma);
-	if (isp->save_load_buf)
-		dma_free_coherent(dev, ISP_SAVE_LOAD_DRAM_SIZE,
-				  isp->save_load_buf, isp->save_load_dma);
 	return ret;
 }
 
 static void sun60i_isp_remove(struct platform_device *pdev)
 {
 	struct sun60i_isp_dev *isp = platform_get_drvdata(pdev);
-	struct device *dev = &pdev->dev;
+	int i;
 
-	v4l2_async_unregister_subdev(&isp->subdev);
-	media_entity_cleanup(&isp->subdev.entity);
-	pm_runtime_disable(dev);
+	for (i = SUN60I_ISP_MAX_CH - 1; i >= 0; i--)
+		sun60i_isp_cleanup_channel(&isp->ch[i]);
 
-	sun60i_isp_tdm_free_bufs(isp);
-	dma_free_coherent(dev, ISP_LOAD_DRAM_SIZE, isp->load_buf[0],
-			  isp->load_dma[0]);
-	dma_free_coherent(dev, ISP_LOAD_DRAM_SIZE, isp->load_buf[1],
-			  isp->load_dma[1]);
-	dma_free_coherent(dev, ISP_SAVE_DRAM_SIZE, isp->save_buf,
-			  isp->save_dma);
-	dma_free_coherent(dev, ISP_SAVE_LOAD_DRAM_SIZE, isp->save_load_buf,
-			  isp->save_load_dma);
+	pm_runtime_disable(&pdev->dev);
 }
 
 static const struct of_device_id sun60i_isp_of_match[] = {

@@ -13,6 +13,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/mutex.h>
 #include <media/media-entity.h>
 #include <linux/platform_device.h>
 #include <linux/reset.h>
@@ -25,11 +26,15 @@
 
 #include "sun60i_isp_tdm.h"
 
+#define SUN60I_ISP_MAX_CH	2
+
 #define SUN60I_ISP_PAD_SINK	0
 #define SUN60I_ISP_PAD_SOURCE	1
 #define SUN60I_ISP_PAD_PARAMS	2
 #define SUN60I_ISP_PAD_STATS	3
 #define SUN60I_ISP_NUM_PADS	4
+
+struct sun60i_isp_dev;
 
 struct sun60i_isp_meta_buf {
 	struct vb2_v4l2_buffer vb;
@@ -51,18 +56,11 @@ struct sun60i_isp_variant {
 	bool has_override;
 };
 
-struct sun60i_isp_dev {
-	struct device			*dev;
-	void __iomem			*regs;
-	void __iomem			*tdm_regs;
-	struct clk			*clk_bus;
-	struct clk			*clk_mod;
-	struct clk			*clk_ram;
-	struct reset_control		*rst;
+struct sun60i_isp_ch {
+	struct sun60i_isp_dev		*isp;
+	unsigned int			id;
 	int				irq;
-	int				tdm_irq;
-
-	const struct sun60i_isp_variant	*variant;
+	bool				registered;
 
 	struct v4l2_subdev		subdev;
 	struct media_pad		pads[SUN60I_ISP_NUM_PADS];
@@ -82,24 +80,42 @@ struct sun60i_isp_dev {
 	struct sun60i_isp_meta_node	params;
 	struct sun60i_isp_meta_node	stats;
 
-	/* Coherent DMA buffers for TDM200 offline mode */
+	/* Per-channel TDM200 RX coherent DMA buffers */
 	void				*tdm_buf[TDM_OFFLINE_BUF_NUM];
 	dma_addr_t			tdm_dma[TDM_OFFLINE_BUF_NUM];
 	size_t				tdm_buf_size;
-	bool				tdm_active;
-	u64				tdm_rx0_frames;
-	u64				tdm_tx_frames;
+	bool				tdm_rx_active;
+	u64				tdm_rx_frames;
 
-	u32				isp_ver;
 	u64				frame_count;
 	bool				streaming;
+};
 
+struct sun60i_isp_dev {
+	struct device			*dev;
+	void __iomem			*regs;
+	void __iomem			*tdm_regs;
+	struct clk			*clk_bus;
+	struct clk			*clk_mod;
+	struct clk			*clk_ram;
+	struct reset_control		*rst;
+	int				tdm_irq;
+
+	const struct sun60i_isp_variant	*variant;
+	struct sun60i_isp_ch		ch[SUN60I_ISP_MAX_CH];
+
+	u32				isp_ver;
+	int				stream_count;
+	bool				tdm_active;
+	u64				tdm_tx_frames;
+
+	struct mutex			stream_lock;
 	spinlock_t			lock;
 };
 
-static inline struct sun60i_isp_dev *to_sun60i_isp(struct v4l2_subdev *sd)
+static inline struct sun60i_isp_ch *to_sun60i_isp_ch(struct v4l2_subdev *sd)
 {
-	return container_of(sd, struct sun60i_isp_dev, subdev);
+	return container_of(sd, struct sun60i_isp_ch, subdev);
 }
 
 #endif /* _SUN60I_ISP_H_ */
