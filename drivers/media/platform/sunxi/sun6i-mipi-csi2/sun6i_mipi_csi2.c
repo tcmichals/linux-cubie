@@ -849,6 +849,11 @@ sun55i_a523_mipi_csi2_disable(struct sun6i_mipi_csi2_device *csi2_dev)
 			   SUN55I_A523_MIPI_CSI2_PORT_CTL_EN, 0);
 }
 
+static bool two_data;
+module_param(two_data, bool, 0644);
+MODULE_PARM_DESC(two_data,
+		 "Enable TWO_DATA (2 pixels/valid) for 3/4-lane A523/A733 MIPI CSI-2 (default: false)");
+
 static int
 sun55i_a523_mipi_csi2_configure(struct sun6i_mipi_csi2_device *csi2_dev)
 {
@@ -905,7 +910,8 @@ sun55i_a523_mipi_csi2_configure(struct sun6i_mipi_csi2_device *csi2_dev)
 			   FIELD_PREP(
 				SUN55I_A523_MIPI_CSI2_PORT_CTL_LANE_NUM,
 				lanes_count) |
-			   (lanes_count > 2 ? SUN55I_A523_MIPI_CSI2_PORT_CTL_OUT_NUM : 0));
+			   ((two_data && lanes_count > 2) ?
+			    SUN55I_A523_MIPI_CSI2_PORT_CTL_OUT_NUM : 0));
 
 	/*
 	 * Match cmb_port_mipi_cfg(): unpack enabled, packet-header

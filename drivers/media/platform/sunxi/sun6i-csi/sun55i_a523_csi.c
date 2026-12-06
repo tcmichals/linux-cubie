@@ -542,19 +542,46 @@ sun55i_a523_csi_bridge_configure(struct sun6i_csi_device *csi_dev,
 	       a523->parser_base + SUN55I_A523_CSI_PRS_CH0_VSIZE);
 }
 
+static bool sync_isp_clk = true;
+module_param(sync_isp_clk, bool, 0644);
+MODULE_PARM_DESC(sync_isp_clk,
+		 "Bypass CSIC async bridge and run parser/post on CLK_ISP when NV12 ISP is active (default: true)");
+
 static void sun55i_a523_csi_bridge_enable(struct sun6i_csi_device *csi_dev)
 {
 	struct sun55i_a523_csi *a523 = csi_dev->priv;
 	u32 pixelformat;
 	u32 value;
+	bool use_sync_isp;
 
 	sun6i_csi_capture_format(csi_dev, &pixelformat, NULL);
+	use_sync_isp = sync_isp_clk && pixelformat == V4L2_PIX_FMT_NV12;
 
-	/* Enable CSI TOP module, ISP bridge, bridge channels 0, and max MBUS requests */
+	/*
+	 * Per A733 User Manual §16.1.6.1: when CLK_ISP == CLK_CSI (both 600 MHz),
+	 * bypass the async bridge (ISP_BRIDGE_EN = 0) and clock parser/post from
+	 * CLK_ISP (MCSI_CLK_MODE = 0, MCSI_POST_CLK_MODE = 0).
+	 */
+	if (use_sync_isp) {
+		value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
+		value &= ~(SUN55I_A523_CSI_CCU_MCSI_CLK_MODE |
+			   SUN55I_A523_CSI_CCU_MCSI_POST_CLK_MODE);
+		value |= SUN55I_A523_CSI_CCU_CLK_GATING_DISABLE;
+		writel(value, a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
+		readl(a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
+	}
+
+	/* Enable CSI TOP module, optional async bridge, and max MBUS requests */
 	if (atomic_inc_return(&sun55i_a523_csi_top_refcount) == 1) {
-		writel(SUN55I_A523_CSI_TOP_EN | SUN55I_A523_CSI_TOP_ISP_BRIDGE_EN |
-		       SUN55I_A523_CSI_TOP_ISP_F2S0_BRIDGE_EN | SUN55I_A523_CSI_TOP_ISP_S0F2_BRIDGE_EN,
-		       a523->top_base + SUN55I_A523_CSI_TOP_EN_REG);
+		if (use_sync_isp)
+			writel(SUN55I_A523_CSI_TOP_EN,
+			       a523->top_base + SUN55I_A523_CSI_TOP_EN_REG);
+		else
+			writel(SUN55I_A523_CSI_TOP_EN |
+			       SUN55I_A523_CSI_TOP_ISP_BRIDGE_EN |
+			       SUN55I_A523_CSI_TOP_ISP_F2S0_BRIDGE_EN |
+			       SUN55I_A523_CSI_TOP_ISP_S0F2_BRIDGE_EN,
+			       a523->top_base + SUN55I_A523_CSI_TOP_EN_REG);
 		writel(0x000f0f0f, a523->top_base + SUN55I_A523_CSI_TOP_MBUS_REQ_MAX);
 	}
 
@@ -605,8 +632,17 @@ static void sun55i_a523_csi_bridge_disable(struct sun6i_csi_device *csi_dev)
 	writel(0, a523->parser_base + SUN55I_A523_CSI_PRS_CAP);
 	writel(0, a523->parser_base + SUN55I_A523_CSI_PRS_EN);
 
-	if (atomic_dec_return(&sun55i_a523_csi_top_refcount) == 0)
+	if (atomic_dec_return(&sun55i_a523_csi_top_refcount) == 0) {
 		writel(0, a523->top_base + SUN55I_A523_CSI_TOP_EN_REG);
+
+		/* Restore parser/post to CLK_CSI before ISP gates CLK_ISP */
+		value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
+		value |= SUN55I_A523_CSI_CCU_CLK_GATING_DISABLE |
+			 SUN55I_A523_CSI_CCU_MCSI_CLK_MODE |
+			 SUN55I_A523_CSI_CCU_MCSI_POST_CLK_MODE;
+		writel(value, a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
+		readl(a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
+	}
 }
 
 static const struct sun6i_csi_hw_ops sun55i_a523_csi_hw_ops = {

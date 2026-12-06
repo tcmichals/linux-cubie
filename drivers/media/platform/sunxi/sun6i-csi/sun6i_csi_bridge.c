@@ -447,10 +447,6 @@ static int sun6i_csi_bridge_s_stream(struct v4l2_subdev *subdev, int on)
 		if (!csi_dev->variant->source_stream_last)
 			v4l2_subdev_call(source_subdev, video, s_stream, 0);
 
-		if (use_isp)
-			v4l2_subdev_call(bridge->source_isp.subdev, video,
-					 s_stream, 0);
-
 		ret = 0;
 		goto disable;
 	}
@@ -482,22 +478,18 @@ static int sun6i_csi_bridge_s_stream(struct v4l2_subdev *subdev, int on)
 	if (capture_streaming)
 		ops->irq_enable(csi_dev);
 
-	ops->bridge_enable(csi_dev);
-
 	if (use_isp) {
 		ret = v4l2_subdev_call(bridge->source_isp.subdev, video,
 				       s_stream, 1);
 		if (ret && ret != -ENOIOCTLCMD)
-			goto disable;
+			goto disable_pm;
 	}
 
+	ops->bridge_enable(csi_dev);
+
 	ret = v4l2_subdev_call(source_subdev, video, s_stream, 1);
-	if (ret && ret != -ENOIOCTLCMD) {
-		if (use_isp)
-			v4l2_subdev_call(bridge->source_isp.subdev, video,
-					 s_stream, 0);
+	if (ret && ret != -ENOIOCTLCMD)
 		goto disable;
-	}
 
 	return 0;
 
@@ -510,6 +502,11 @@ disable:
 	if (!on && csi_dev->variant->source_stream_last)
 		v4l2_subdev_call(source_subdev, video, s_stream, 0);
 
+	if (use_isp)
+		v4l2_subdev_call(bridge->source_isp.subdev, video,
+				 s_stream, 0);
+
+disable_pm:
 	pm_runtime_put(dev);
 
 	return ret;

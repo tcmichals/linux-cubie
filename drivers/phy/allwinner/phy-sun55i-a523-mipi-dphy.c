@@ -243,13 +243,13 @@ static int sun55i_a523_mipi_dphy_power_on(struct phy *phy)
 			   SUN55I_A523_DPHY_FREQ_CNT_EN);
 
 	/*
-	 * The vendor initialization uses 0x2 for PHY0 and 0x7 for the
-	 * remaining PHY instances.
+	 * Use 0x2 lane-clock deskew across all combo PHY instances; 0x7 on
+	 * PHY1 (MCSIB) causes 1.2 Gbps/lane 4-lane bit skew and line truncation
+	 * on A733 silicon (Cubie A7Z v2 IMX214 CSI-R).
 	 */
 	regmap_update_bits(dphy->regs, SUN55I_A523_DPHY_DESKEW1_REG,
 			   SUN55I_A523_DPHY_DESKEW1_LANECK_SET,
-			   FIELD_PREP(SUN55I_A523_DPHY_DESKEW1_LANECK_SET,
-				      dphy->id ? 0x7 : 0x2));
+			   FIELD_PREP(SUN55I_A523_DPHY_DESKEW1_LANECK_SET, 0x2));
 
 	return 0;
 }

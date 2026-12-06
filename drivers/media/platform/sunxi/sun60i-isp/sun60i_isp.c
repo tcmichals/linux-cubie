@@ -33,10 +33,10 @@
 
 #define SUN60I_ISP_NAME "sun60i-isp"
 
-static bool tdm_offline;
+static bool tdm_offline = true;
 module_param(tdm_offline, bool, 0644);
 MODULE_PARM_DESC(tdm_offline,
-		 "Enable TDM200 offline mode pacing (default: false / online)");
+		 "Enable TDM200 offline mode pacing (default: true)");
 
 static const struct sun60i_isp_variant sun60i_a733_isp_var = {
 	.name = "sun60i-a733-isp",
@@ -372,7 +372,9 @@ static void sun60i_isp_tdm_start(struct sun60i_isp_dev *isp)
 	u32 cfg0;
 	int i;
 
-	/* Global TDM200 offline mode configuration */
+	/* Global TDM200 offline mode configuration (staged enable per vendor BSP) */
+	writel(TDM_TOP_EN, isp->tdm_regs + TDM_GLOBAL_CFG0_REG);
+	writel(TDM_TOP_EN | TDM_EN, isp->tdm_regs + TDM_GLOBAL_CFG0_REG);
 	writel(TDM_TOP_EN | TDM_EN | TDM_RX_WORK_MODE_OFFLINE |
 	       (TDM_RX_CHN_LINEARX4 << TDM_RX_CHN_CFG_MODE_SHIFT) |
 	       (TDM_TX_CHN_NONE << TDM_TX_CHN_CFG_MODE_SHIFT),
@@ -391,6 +393,11 @@ static void sun60i_isp_tdm_start(struct sun60i_isp_dev *isp)
 	writel((TDM_OFFLINE_HEAD_FIFO_DEPTH << TDM_TX_HEAD_FIFO_SHIFT) |
 	       (TDM_OFFLINE_DATA_FIFO_DEPTH << TDM_TX_DATA_FIFO_SHIFT),
 	       isp->tdm_regs + TDM_TX_FIFO_DEPTH_REG);
+	/*
+	 * Like TDM_RX_CFG0_REG, TDM_TX_CAP_EN (bit 1) must be written in a
+	 * separate write after TDM_TX_EN (bit 0) is already asserted.
+	 */
+	writel(TDM_TX_EN, isp->tdm_regs + TDM_TX_CFG0_REG);
 	writel(TDM_TX_EN | TDM_TX_CAP_EN, isp->tdm_regs + TDM_TX_CFG0_REG);
 
 	/* Clear and unmask TDM interrupts */
@@ -439,13 +446,15 @@ static void sun60i_isp_tdm_start(struct sun60i_isp_dev *isp)
 static void sun60i_isp_tdm_stop(struct sun60i_isp_dev *isp)
 {
 	dev_info(isp->dev,
-		 "TDM stop: gcfg=0x%08x ist=0x%08x rx0_cfg=0x%08x rx0_st=0x%08x tx_st=0x%08x rx0_f=%llu tx_f=%llu\n",
+		 "TDM stop: gcfg=0x%08x ist=0x%08x rx0_cfg=0x%08x rx0_fe=0x%08x rx0_st=0x%08x tx_cfg=0x%08x tx_st=0x%08x rx0_f=%llu tx_f=%llu isp_f=%llu\n",
 		 readl(isp->tdm_regs + TDM_GLOBAL_CFG0_REG),
 		 readl(isp->tdm_regs + TDM_INT_STATUS0_REG),
 		 readl(isp->tdm_regs + TDM_RX_CFG0_REG(0)),
+		 readl(isp->tdm_regs + TDM_RX_FRAME_ERR_REG(0)),
 		 readl(isp->tdm_regs + TDM_RX_STATUS_REG(0)),
+		 readl(isp->tdm_regs + TDM_TX_CFG0_REG),
 		 readl(isp->tdm_regs + TDM_TX_CTRL_ST_REG),
-		 isp->tdm_rx0_frames, isp->tdm_tx_frames);
+		 isp->tdm_rx0_frames, isp->tdm_tx_frames, isp->frame_count);
 
 	writel(0, isp->tdm_regs + TDM_INT_BYPASS0_REG);
 	writel(TDM_IRQ_ALL, isp->tdm_regs + TDM_INT_STATUS0_REG);
@@ -601,9 +610,15 @@ static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
 		if (use_tdm)
 			sun60i_isp_tdm_start(isp);
 
-		/* Start ISP Top engine (online or TDM offline mode) */
-		writel(ISP_TOP_EN | (use_tdm ? ISP_TOP_MODE_OFFLINE : 0) |
-		       ISP_TOP_CAP_EN, isp->regs + ISP_TOP_CFG0_REG);
+		/* Start ISP Top engine (staged enable -> mode -> cap_en per vendor BSP) */
+		val = ISP_TOP_EN;
+		writel(val, isp->regs + ISP_TOP_CFG0_REG);
+		if (use_tdm) {
+			val |= ISP_TOP_MODE_OFFLINE;
+			writel(val, isp->regs + ISP_TOP_CFG0_REG);
+		}
+		val |= ISP_TOP_CAP_EN;
+		writel(val, isp->regs + ISP_TOP_CFG0_REG);
 
 		/* Arm Gamma LUT and trigger capture start */
 		val = ISP_AHB_GAMMA_UPDATE | ISP_AHB_PARA_READY | ISP_AHB_CAP_EN;
