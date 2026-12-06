@@ -434,6 +434,15 @@ static void sun60i_isp_tdm_start(struct sun60i_isp_dev *isp)
 /* Must be called with isp->lock held */
 static void sun60i_isp_tdm_stop(struct sun60i_isp_dev *isp)
 {
+	dev_info(isp->dev,
+		 "TDM stop: gcfg=0x%08x ist=0x%08x rx0_cfg=0x%08x rx0_st=0x%08x tx_st=0x%08x rx0_f=%llu tx_f=%llu\n",
+		 readl(isp->tdm_regs + TDM_GLOBAL_CFG0_REG),
+		 readl(isp->tdm_regs + TDM_INT_STATUS0_REG),
+		 readl(isp->tdm_regs + TDM_RX_CFG0_REG(0)),
+		 readl(isp->tdm_regs + TDM_RX_STATUS_REG(0)),
+		 readl(isp->tdm_regs + TDM_TX_CTRL_ST_REG),
+		 isp->tdm_rx0_frames, isp->tdm_tx_frames);
+
 	writel(0, isp->tdm_regs + TDM_INT_BYPASS0_REG);
 	writel(TDM_IRQ_ALL, isp->tdm_regs + TDM_INT_STATUS0_REG);
 	writel(0, isp->tdm_regs + TDM_RX_CFG0_REG(0));
