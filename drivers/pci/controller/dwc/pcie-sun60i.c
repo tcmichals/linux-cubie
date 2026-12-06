@@ -19,8 +19,22 @@
 
 #include "pcie-designware.h"
 
+/* Allwinner sun60i (A733) PCIe v300 user-defined wrapper registers */
+#define PCIE_USER_DEFINED_OFF		0x400000
+#define PCIE_LTSSM_CTRL			0xc00
+#define PCIE_LINK_TRAINING		BIT(0)
+#define DEVICE_TYPE_MASK		GENMASK(7, 4)
+#define DEVICE_TYPE_RC			BIT(6)
+#define PCIE_INT_ENABLE_CLR		0xe04
+#define PCIE_LINK_INT_EN		(BIT(0) | BIT(1))
+#define PCIE_LINK_STAT			0xe0c
+#define RDLH_LINK_UP			BIT(1)
+#define SMLH_LINK_UP			BIT(0)
+#define SUN60I_PCIE_SLV_CLK_HZ		400000000UL
+
 struct sun60i_pcie {
 	struct dw_pcie pci;
+	void __iomem *app_base;
 	struct clk_bulk_data *clks;
 	int num_clks;
 	struct reset_control *rst;
@@ -33,8 +47,16 @@ struct sun60i_pcie {
 
 static bool sun60i_pcie_link_up(struct dw_pcie *pci)
 {
-	u32 val = dw_pcie_readl_dbi(pci, PCIE_PORT_DEBUG1);
+	struct sun60i_pcie *pcie = to_sun60i_pcie(pci);
+	u32 val;
 
+	if (pcie->app_base) {
+		val = readl(pcie->app_base + PCIE_LINK_STAT);
+		return (val & (RDLH_LINK_UP | SMLH_LINK_UP)) ==
+		       (RDLH_LINK_UP | SMLH_LINK_UP);
+	}
+
+	val = dw_pcie_readl_dbi(pci, PCIE_PORT_DEBUG1);
 	return (val & PCIE_PORT_DEBUG1_LINK_UP) &&
 	       !(val & PCIE_PORT_DEBUG1_LINK_IN_TRAINING);
 }
@@ -42,11 +64,18 @@ static bool sun60i_pcie_link_up(struct dw_pcie *pci)
 static int sun60i_pcie_start_link(struct dw_pcie *pci)
 {
 	struct sun60i_pcie *pcie = to_sun60i_pcie(pci);
+	u32 val;
 
 	if (pcie->perst_gpio) {
 		/* T_PVPERL: wait 100 ms for power/refclk before deasserting PERST# */
 		msleep(100);
 		gpiod_set_value_cansleep(pcie->perst_gpio, 0);
+	}
+
+	if (pcie->app_base) {
+		val = readl(pcie->app_base + PCIE_LTSSM_CTRL);
+		val |= PCIE_LINK_TRAINING;
+		writel(val, pcie->app_base + PCIE_LTSSM_CTRL);
 	}
 
 	return 0;
@@ -55,6 +84,13 @@ static int sun60i_pcie_start_link(struct dw_pcie *pci)
 static void sun60i_pcie_stop_link(struct dw_pcie *pci)
 {
 	struct sun60i_pcie *pcie = to_sun60i_pcie(pci);
+	u32 val;
+
+	if (pcie->app_base) {
+		val = readl(pcie->app_base + PCIE_LTSSM_CTRL);
+		val &= ~PCIE_LINK_TRAINING;
+		writel(val, pcie->app_base + PCIE_LTSSM_CTRL);
+	}
 
 	if (pcie->perst_gpio)
 		gpiod_set_value_cansleep(pcie->perst_gpio, 1);
@@ -76,6 +112,11 @@ static int sun60i_pcie_host_init(struct dw_pcie_rp *pp)
 			dev_err(dev, "failed to enable vpcie3v3 supply: %d\n", ret);
 			return ret;
 		}
+	}
+
+	for (int i = 0; i < pcie->num_clks; i++) {
+		if (!strcmp(pcie->clks[i].id, "axi_slv"))
+			clk_set_rate(pcie->clks[i].clk, SUN60I_PCIE_SLV_CLK_HZ);
 	}
 
 	ret = clk_bulk_prepare_enable(pcie->num_clks, pcie->clks);
@@ -100,6 +141,19 @@ static int sun60i_pcie_host_init(struct dw_pcie_rp *pp)
 	if (ret) {
 		dev_err(dev, "failed to power on phy: %d\n", ret);
 		goto err_phy_init;
+	}
+
+	if (pci->dbi_base) {
+		u32 val;
+
+		pcie->app_base = pci->dbi_base + PCIE_USER_DEFINED_OFF;
+		val = readl(pcie->app_base + PCIE_LTSSM_CTRL);
+		val = (val & ~DEVICE_TYPE_MASK) | DEVICE_TYPE_RC;
+		writel(val, pcie->app_base + PCIE_LTSSM_CTRL);
+
+		val = readl(pcie->app_base + PCIE_INT_ENABLE_CLR);
+		val |= PCIE_LINK_INT_EN;
+		writel(val, pcie->app_base + PCIE_INT_ENABLE_CLR);
 	}
 
 	return 0;
