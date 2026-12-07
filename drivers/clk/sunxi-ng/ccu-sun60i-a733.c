@@ -2410,11 +2410,26 @@ static int sun60i_a733_ccu_probe(struct platform_device *pdev)
 	/* ISP_CLK: PERI0_600M / 1, on (no ISP node yet) */
 	writel(BIT(31) | (3 << 24), reg + 0x1860);
 
+	platform_set_drvdata(pdev, reg);
+
 	ret = devm_sunxi_ccu_probe(&pdev->dev, reg, &sun60i_a733_ccu_desc);
 	if (ret)
 		return ret;
 
 	return 0;
+}
+
+static void sun60i_a733_ccu_shutdown(struct platform_device *pdev)
+{
+	void __iomem *reg = platform_get_drvdata(pdev);
+
+	/*
+	 * Restore AHB/MBUS master gates cleared when PCK-600 domains were
+	 * powered down so WDT0 warm reset re-enters BROM/SPL cleanly.
+	 */
+	writel(readl(reg + 0x5c0) | 0x010000ff, reg + 0x5c0);
+	writel(readl(reg + 0x5e0) | 0x41055800, reg + 0x5e0);
+	writel(readl(reg + 0x5e4) | 0x00040302, reg + 0x5e4);
 }
 
 static const struct of_device_id sun60i_a733_ccu_ids[] = {
@@ -2424,7 +2439,8 @@ static const struct of_device_id sun60i_a733_ccu_ids[] = {
 MODULE_DEVICE_TABLE(of, sun60i_a733_ccu_ids);
 
 static struct platform_driver sun60i_a733_ccu_driver = {
-	.probe	= sun60i_a733_ccu_probe,
+	.probe		= sun60i_a733_ccu_probe,
+	.shutdown	= sun60i_a733_ccu_shutdown,
 	.driver	= {
 		.name			= "sun60i-a733-ccu",
 		.suppress_bind_attrs	= true,

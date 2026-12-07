@@ -265,8 +265,24 @@ static const struct of_device_id sunxi_pck600_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, sunxi_pck600_of_match);
 
+static void sunxi_pck600_shutdown(struct platform_device *pdev)
+{
+	struct sunxi_pck600 *pck = platform_get_drvdata(pdev);
+	unsigned int i;
+
+	/*
+	 * On A733 (sun60i), powering off PCK-600 domains clears their
+	 * AHB/MBUS master gates and causes WDT0 warm reset to hang in BROM
+	 * when vendor scp.fex is not running. Power all domains back on
+	 * before system reset/shutdown.
+	 */
+	for (i = 0; i < pck->genpd_data.num_domains; i++)
+		sunxi_pck600_pd_set_power(&pck->pds[i], true);
+}
+
 static struct platform_driver sunxi_pck600_driver = {
 	.probe = sunxi_pck600_probe,
+	.shutdown = sunxi_pck600_shutdown,
 	.driver = {
 		.name   = "sunxi-pck-600",
 		.of_match_table = sunxi_pck600_of_match,
