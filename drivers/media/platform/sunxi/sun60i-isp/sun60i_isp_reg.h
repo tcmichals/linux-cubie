@@ -58,6 +58,17 @@
 #define ISP_INTER_STATUS1_REG		0x0034
 #define ISP_INTER_STATUS2_REG		0x0038
 
+/*
+ * ISP_CH_INTER_STAT1: one-hot processing state and the channel the ISP works
+ * on (isp600_reg_cfg.h ISP_STATUS_*, ISP_CUR_ID)
+ */
+#define ISP_INTER1_STATUS		GENMASK(15, 0)
+#define ISP_INTER1_ISP_PRO0		BIT(7)
+#define ISP_INTER1_ISP_PRO1		BIT(8)
+#define ISP_INTER1_WRITE_SDRAM		BIT(9)
+#define ISP_INTER1_FINISH_END_WAIT	BIT(10)
+#define ISP_INTER1_CUR_ID		GENMASK(17, 16)
+
 #define ISP_SAVE_ADDR_REG		0x003c
 #define ISP_SAVE_LOAD_ADDR_REG		0x0040
 

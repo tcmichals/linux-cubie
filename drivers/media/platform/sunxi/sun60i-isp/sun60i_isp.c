@@ -8,11 +8,13 @@
  * Copyright (c) 2026 Tim Michals <tcmichals@gmail.com>
  */
 
+#include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/device.h>
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/math.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -36,6 +38,9 @@
 #include "sun60i_isp_tbl.h"
 
 #define SUN60I_ISP_NAME "sun60i-isp"
+
+/* Longest wait at stream stop for the ISP or TDM to finish a frame */
+#define SUN60I_ISP_STOP_TIMEOUT_US	100000
 
 static bool tdm_offline = true;
 module_param(tdm_offline, bool, 0644);
@@ -194,13 +199,25 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 	unsigned int id = ch->id;
 	u32 status;
 
-	status = readl(isp->regs + ISP_CH_INT_STATUS(id));
-	if (!status)
+	spin_lock(&isp->lock);
+
+	/*
+	 * The block is powered and its registers are accessible only while
+	 * the channel streams. Stop clears ch->streaming under the lock
+	 * before it masks the interrupt and powers the block down.
+	 */
+	if (!ch->streaming) {
+		spin_unlock(&isp->lock);
 		return IRQ_NONE;
+	}
+
+	status = readl(isp->regs + ISP_CH_INT_STATUS(id));
+	if (!status) {
+		spin_unlock(&isp->lock);
+		return IRQ_NONE;
+	}
 
 	writel(status, isp->regs + ISP_CH_INT_STATUS(id));
-
-	spin_lock(&isp->lock);
 
 	if (status & ISP_IRQ_PARA_SAVE) {
 		ch->frame_count++;
@@ -255,8 +272,6 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 		writel(val, isp->regs + ISP_CH_AHB_CFG0(id));
 	}
 
-	spin_unlock(&isp->lock);
-
 	if (unlikely(status & ISP_IRQ_ERRORS)) {
 		dev_warn_ratelimited(isp->dev,
 				     "ISP ch%u IRQ error status: 0x%08x (inter0: 0x%08x, inter1: 0x%08x, inter2: 0x%08x)\n",
@@ -265,6 +280,8 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 				     readl(isp->regs + ISP_CH_INTER_STAT1(id)),
 				     readl(isp->regs + ISP_CH_INTER_STAT2(id)));
 	}
+
+	spin_unlock(&isp->lock);
 
 	return IRQ_HANDLED;
 }
@@ -289,14 +306,19 @@ static irqreturn_t sun60i_isp_tdm_irq_handler(int irq, void *dev_id)
 	struct sun60i_isp_dev *isp = dev_id;
 	u32 status, st0 = 0, st1 = 0;
 
+	spin_lock(&isp->lock);
+
+	/* TDM registers are accessible only while TDM200 runs */
 	if (!isp->tdm_active) {
-		writel(TDM_IRQ_ALL, isp->tdm_regs + TDM_INT_STATUS0_REG);
-		return IRQ_HANDLED;
+		spin_unlock(&isp->lock);
+		return IRQ_NONE;
 	}
 
 	status = readl(isp->tdm_regs + TDM_INT_STATUS0_REG);
-	if (!status)
+	if (!status) {
+		spin_unlock(&isp->lock);
 		return IRQ_NONE;
+	}
 
 	writel(status, isp->tdm_regs + TDM_INT_STATUS0_REG);
 
@@ -304,8 +326,10 @@ static irqreturn_t sun60i_isp_tdm_irq_handler(int irq, void *dev_id)
 		isp->ch[0].tdm_rx_frames++;
 	if (status & TDM_IRQ_RX1_FRM_DONE)
 		isp->ch[1].tdm_rx_frames++;
-	if (status & TDM_IRQ_TX_FRM_DONE)
+	if (status & TDM_IRQ_TX_FRM_DONE) {
 		isp->tdm_tx_frames++;
+		wake_up(&isp->tdm_wq);
+	}
 
 	if (unlikely(status & TDM_IRQ_ERRORS)) {
 		st0 = readl(isp->tdm_regs + TDM_INTERNAL_STATUS0_REG);
@@ -321,6 +345,8 @@ static irqreturn_t sun60i_isp_tdm_irq_handler(int irq, void *dev_id)
 				     readl(isp->tdm_regs + TDM_RX_FRAME_ERR_REG(0)),
 				     readl(isp->tdm_regs + TDM_RX_FRAME_ERR_REG(1)));
 	}
+
+	spin_unlock(&isp->lock);
 
 	return IRQ_HANDLED;
 }
@@ -475,17 +501,17 @@ static void sun60i_isp_tdm_rx_stop(struct sun60i_isp_ch *ch)
 	struct sun60i_isp_dev *isp = ch->isp;
 	unsigned int id = ch->id;
 
-	dev_info(isp->dev,
-		 "TDM ch%u stop: gcfg=0x%08x ist=0x%08x rx_cfg=0x%08x rx_fe=0x%08x rx_st=0x%08x tx_cfg=0x%08x tx_st=0x%08x rx_f=%llu tx_f=%llu isp_f=%llu\n",
-		 id,
-		 readl(isp->tdm_regs + TDM_GLOBAL_CFG0_REG),
-		 readl(isp->tdm_regs + TDM_INT_STATUS0_REG),
-		 readl(isp->tdm_regs + TDM_RX_CFG0_REG(id)),
-		 readl(isp->tdm_regs + TDM_RX_FRAME_ERR_REG(id)),
-		 readl(isp->tdm_regs + TDM_RX_STATUS_REG(id)),
-		 readl(isp->tdm_regs + TDM_TX_CFG0_REG),
-		 readl(isp->tdm_regs + TDM_TX_CTRL_ST_REG),
-		 ch->tdm_rx_frames, isp->tdm_tx_frames, ch->frame_count);
+	dev_dbg(isp->dev,
+		"TDM ch%u stop: gcfg=0x%08x ist=0x%08x rx_cfg=0x%08x rx_fe=0x%08x rx_st=0x%08x tx_cfg=0x%08x tx_st=0x%08x rx_f=%llu tx_f=%llu isp_f=%llu\n",
+		id,
+		readl(isp->tdm_regs + TDM_GLOBAL_CFG0_REG),
+		readl(isp->tdm_regs + TDM_INT_STATUS0_REG),
+		readl(isp->tdm_regs + TDM_RX_CFG0_REG(id)),
+		readl(isp->tdm_regs + TDM_RX_FRAME_ERR_REG(id)),
+		readl(isp->tdm_regs + TDM_RX_STATUS_REG(id)),
+		readl(isp->tdm_regs + TDM_TX_CFG0_REG),
+		readl(isp->tdm_regs + TDM_TX_CTRL_ST_REG),
+		ch->tdm_rx_frames, isp->tdm_tx_frames, ch->frame_count);
 
 	writel(0, isp->tdm_regs + TDM_RX_CFG0_REG(id));
 	ch->tdm_rx_active = false;
@@ -609,6 +635,121 @@ static void sun60i_isp_hw_power_off(struct sun60i_isp_dev *isp)
 	pm_runtime_put(isp->dev);
 }
 
+/*
+ * Wait until the ISP is no longer processing a frame of channel @id, as the
+ * vendor driver does before it stops an offline channel (sunxi_isp.c): the
+ * ISP still reads the TDM buffers and writes the save buffer of a frame it
+ * has started.
+ */
+static bool sun60i_isp_ch_busy(u32 inter1, unsigned int id)
+{
+	u32 state = FIELD_GET(ISP_INTER1_STATUS, inter1);
+
+	if (FIELD_GET(ISP_INTER1_CUR_ID, inter1) != id)
+		return false;
+
+	return state == ISP_INTER1_ISP_PRO0 || state == ISP_INTER1_ISP_PRO1 ||
+	       state == ISP_INTER1_WRITE_SDRAM ||
+	       state == ISP_INTER1_FINISH_END_WAIT;
+}
+
+static void sun60i_isp_wait_idle(struct sun60i_isp_ch *ch)
+{
+	struct sun60i_isp_dev *isp = ch->isp;
+	u32 val;
+	int ret;
+
+	ret = readl_poll_timeout(isp->regs + ISP_CH_INTER_STAT1(ch->id), val,
+				 !sun60i_isp_ch_busy(val, ch->id),
+				 500, SUN60I_ISP_STOP_TIMEOUT_US);
+	if (ret)
+		dev_warn(isp->dev, "ch%u: ISP still busy at stop (0x%08x)\n",
+			 ch->id, val);
+}
+
+/*
+ * After a TDM RX channel is disabled, TX may still read its last frame from
+ * the RX buffers. When other channels keep TDM200 running, wait for the next
+ * TX frame done, as the vendor driver does (vin_tdm.c), before the buffers
+ * are freed.
+ */
+static void sun60i_isp_tdm_wait_tx_done(struct sun60i_isp_dev *isp)
+{
+	unsigned long timeout = usecs_to_jiffies(SUN60I_ISP_STOP_TIMEOUT_US);
+	unsigned long flags;
+	u64 frames;
+	u32 val;
+	int ret;
+
+	if (isp->tdm_irq > 0) {
+		spin_lock_irqsave(&isp->lock, flags);
+		frames = isp->tdm_tx_frames;
+		spin_unlock_irqrestore(&isp->lock, flags);
+
+		ret = wait_event_timeout(isp->tdm_wq,
+					 READ_ONCE(isp->tdm_tx_frames) != frames,
+					 timeout) ? 0 : -ETIMEDOUT;
+	} else {
+		writel(TDM_IRQ_TX_FRM_DONE, isp->tdm_regs + TDM_INT_STATUS0_REG);
+		ret = readl_poll_timeout(isp->tdm_regs + TDM_INT_STATUS0_REG,
+					 val, val & TDM_IRQ_TX_FRM_DONE,
+					 1000, SUN60I_ISP_STOP_TIMEOUT_US);
+	}
+
+	if (ret)
+		dev_warn(isp->dev, "TDM TX frame done timeout at stop\n");
+}
+
+/* Called with isp->stream_lock held */
+static void sun60i_isp_stream_stop(struct sun60i_isp_ch *ch)
+{
+	struct sun60i_isp_dev *isp = ch->isp;
+	unsigned int id = ch->id;
+	unsigned long flags;
+	bool last;
+
+	/*
+	 * Stop the input first: TDM RX of this channel, then ISP capture of
+	 * this channel and its interrupts. Clearing ch->streaming under the
+	 * lock keeps the interrupt handler away from the registers from here.
+	 */
+	spin_lock_irqsave(&isp->lock, flags);
+	if (ch->tdm_rx_active)
+		sun60i_isp_tdm_rx_stop(ch);
+	writel(0, isp->regs + ISP_CH_AHB_CFG0(id));
+	writel(0, isp->regs + ISP_CH_INT_BYPASS(id));
+	writel(0xffffffff, isp->regs + ISP_CH_INT_STATUS(id));
+	ch->streaming = false;
+	isp->stream_count--;
+	last = isp->stream_count == 0;
+	spin_unlock_irqrestore(&isp->lock, flags);
+
+	synchronize_irq(ch->irq);
+
+	if (isp->tdm_active)
+		sun60i_isp_wait_idle(ch);
+
+	if (!last) {
+		if (ch->tdm_buf[0])
+			sun60i_isp_tdm_wait_tx_done(isp);
+	} else {
+		spin_lock_irqsave(&isp->lock, flags);
+		writel(0, isp->regs + ISP_TOP_CFG0_REG);
+		if (isp->tdm_active)
+			sun60i_isp_tdm_global_stop(isp);
+		spin_unlock_irqrestore(&isp->lock, flags);
+
+		if (isp->tdm_irq > 0)
+			synchronize_irq(isp->tdm_irq);
+
+		/* TX stops at once with TDM200; let a burst in flight end */
+		usleep_range(1000, 1100);
+		sun60i_isp_hw_power_off(isp);
+	}
+
+	sun60i_isp_tdm_free_ch_bufs(ch);
+}
+
 static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
 {
 	struct sun60i_isp_ch *ch = to_sun60i_isp_ch(sd);
@@ -719,26 +860,7 @@ static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
 		return 0;
 	}
 
-	spin_lock_irqsave(&isp->lock, flags);
-	writel(0, isp->regs + ISP_CH_AHB_CFG0(id));
-	writel(0, isp->regs + ISP_CH_INT_BYPASS(id));
-	writel(0xffffffff, isp->regs + ISP_CH_INT_STATUS(id));
-	if (ch->tdm_rx_active)
-		sun60i_isp_tdm_rx_stop(ch);
-	ch->streaming = false;
-	isp->stream_count--;
-
-	if (isp->stream_count == 0) {
-		writel(0, isp->regs + ISP_TOP_CFG0_REG);
-		if (isp->tdm_active)
-			sun60i_isp_tdm_global_stop(isp);
-	}
-	spin_unlock_irqrestore(&isp->lock, flags);
-
-	if (isp->stream_count == 0)
-		sun60i_isp_hw_power_off(isp);
-
-	sun60i_isp_tdm_free_ch_bufs(ch);
+	sun60i_isp_stream_stop(ch);
 	mutex_unlock(&isp->stream_lock);
 
 	return 0;
@@ -1215,8 +1337,8 @@ static int sun60i_isp_setup_channel(struct platform_device *pdev,
 		return ch->irq;
 	}
 
-	ret = devm_request_irq(dev, ch->irq, sun60i_isp_irq_handler,
-			       IRQF_SHARED, dev_name(dev), ch);
+	ret = devm_request_irq(dev, ch->irq, sun60i_isp_irq_handler, 0,
+			       dev_name(dev), ch);
 	if (ret) {
 		if (id > 0)
 			fwnode_handle_put(fwnode);
@@ -1314,6 +1436,7 @@ static int sun60i_isp_probe(struct platform_device *pdev)
 	isp->dev = dev;
 	spin_lock_init(&isp->lock);
 	mutex_init(&isp->stream_lock);
+	init_waitqueue_head(&isp->tdm_wq);
 
 	isp->variant = of_device_get_match_data(dev);
 
@@ -1352,8 +1475,8 @@ static int sun60i_isp_probe(struct platform_device *pdev)
 		isp->tdm_irq = platform_get_irq_byname_optional(pdev, "tdm");
 		if (isp->tdm_irq > 0) {
 			ret = devm_request_irq(dev, isp->tdm_irq,
-					       sun60i_isp_tdm_irq_handler,
-					       IRQF_SHARED, dev_name(dev), isp);
+					       sun60i_isp_tdm_irq_handler, 0,
+					       dev_name(dev), isp);
 			if (ret)
 				return dev_err_probe(dev, ret,
 						     "failed to request tdm irq\n");

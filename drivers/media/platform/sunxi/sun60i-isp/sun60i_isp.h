@@ -19,6 +19,7 @@
 #include <linux/reset.h>
 #include <linux/spinlock.h>
 #include <linux/sun60i-isp-config.h>
+#include <linux/wait.h>
 #include <media/v4l2-async.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-subdev.h>
@@ -108,6 +109,7 @@ struct sun60i_isp_dev {
 	int				stream_count;
 	bool				tdm_active;
 	u64				tdm_tx_frames;
+	wait_queue_head_t		tdm_wq;
 
 	struct mutex			stream_lock;
 	spinlock_t			lock;
