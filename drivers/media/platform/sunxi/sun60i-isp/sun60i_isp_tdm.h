@@ -178,4 +178,7 @@
 
 #define TDM_OFFLINE_BUF_NUM		2
 
+/* Entries of the TDM_RX_CFG2 buffer address ring */
+#define TDM_RX_ADDR_RING_LEN		16
+
 #endif /* _SUN60I_ISP_TDM_H_ */

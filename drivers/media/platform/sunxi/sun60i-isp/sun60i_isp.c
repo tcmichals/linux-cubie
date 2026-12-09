@@ -479,8 +479,16 @@ static void sun60i_isp_tdm_rx_start(struct sun60i_isp_ch *ch)
 	       TDM_RX_PKG_EN | TDM_RX_TX_EN;
 	writel(cfg0 | TDM_RX_EN, isp->tdm_regs + TDM_RX_CFG0_REG(id));
 
-	for (i = 0; i < TDM_OFFLINE_BUF_NUM; i++)
-		writel(ch->tdm_dma[i] >> 2,
+	/*
+	 * TDM_RX_CFG2 feeds a 16-entry address ring whose write pointer is
+	 * reset only by the CSIC bus reset, which stays deasserted while any
+	 * camera runs. Push all 16 entries, the real buffers followed by
+	 * zeros, as the vendor driver does (vin_tdm.c), so that the ring
+	 * pointer returns to the same place and a restart never uses the
+	 * addresses of a previous session's freed buffers.
+	 */
+	for (i = 0; i < TDM_RX_ADDR_RING_LEN; i++)
+		writel(i < TDM_OFFLINE_BUF_NUM ? ch->tdm_dma[i] >> 2 : 0,
 		       isp->tdm_regs + TDM_RX_CFG2_REG(id));
 
 	/*
