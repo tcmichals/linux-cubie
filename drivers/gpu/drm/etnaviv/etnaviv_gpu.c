@@ -7,6 +7,7 @@
 #include <linux/component.h>
 #include <linux/delay.h>
 #include <linux/dma-fence.h>
+#include <linux/iopoll.h>
 #include <linux/dma-mapping.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
@@ -1013,6 +1014,10 @@ int etnaviv_gpu_debugfs(struct etnaviv_gpu *gpu, struct seq_file *m)
 	verify_dma(gpu, &debug);
 
 	seq_puts(m, "\tidentity\n");
+	if (gpu->npu_idle_waits || gpu->npu_idle_timeouts)
+		seq_printf(m, "\t npu idle waits: %u, timeouts: %u, max %u us\n",
+			   gpu->npu_idle_waits, gpu->npu_idle_timeouts,
+			   gpu->npu_idle_max_us);
 	seq_printf(m, "\t model: 0x%x\n", gpu->identity.model);
 	seq_printf(m, "\t revision: 0x%x\n", gpu->identity.revision);
 	seq_printf(m, "\t product_id: 0x%x\n", gpu->identity.product_id);
@@ -1610,6 +1615,39 @@ static void dump_mmu_fault(struct etnaviv_gpu *gpu)
 	}
 }
 
+/*
+ * On the Allwinner A733 NPU (VIP9000, model 0x9000, revision >= 0x9100) the
+ * completion event can be raised while the NN cores are still writing their
+ * output: a buffer read right after the fence signals changes again a few
+ * milliseconds later. Wait for every module except the front end (which keeps
+ * running the WAIT/LINK loop) to report idle before signalling fences, as the
+ * vendor driver's EXPECT_IDLE_VALUE_NOT_FE check does.
+ */
+#define ETNAVIV_NPU_IDLE_NOT_FE		0x7ffffffe
+#define ETNAVIV_NPU_IDLE_TIMEOUT_US	5000
+
+static void etnaviv_npu_wait_idle(struct etnaviv_gpu *gpu)
+{
+	ktime_t start = ktime_get();
+	u32 idle, us;
+	int ret;
+
+	ret = readl_poll_timeout_atomic(gpu->mmio + VIVS_HI_IDLE_STATE, idle,
+					(idle & ETNAVIV_NPU_IDLE_NOT_FE) ==
+					ETNAVIV_NPU_IDLE_NOT_FE,
+					1, ETNAVIV_NPU_IDLE_TIMEOUT_US);
+	us = ktime_us_delta(ktime_get(), start);
+	gpu->npu_idle_waits++;
+	if (us > gpu->npu_idle_max_us)
+		gpu->npu_idle_max_us = us;
+	if (ret) {
+		gpu->npu_idle_timeouts++;
+		dev_warn_ratelimited(gpu->dev,
+				     "NPU not idle after completion event: 0x%08x\n",
+				     idle);
+	}
+}
+
 static irqreturn_t irq_handler(int irq, void *data)
 {
 	struct etnaviv_gpu *gpu = data;
@@ -1622,6 +1660,12 @@ static irqreturn_t irq_handler(int irq, void *data)
 		int event;
 
 		pm_runtime_mark_last_busy(gpu->dev);
+
+		if (gpu->identity.model == 0x9000 &&
+		    gpu->identity.revision >= 0x9100 &&
+		    (intr & ~(VIVS_HI_INTR_ACKNOWLEDGE_AXI_BUS_ERROR |
+			      VIVS_HI_INTR_ACKNOWLEDGE_MMU_EXCEPTION)))
+			etnaviv_npu_wait_idle(gpu);
 
 		dev_dbg(gpu->dev, "intr 0x%08x\n", intr);
 
