@@ -333,6 +333,23 @@ static void sun60i_isp_params_drop_ready(struct sun60i_isp_ch *ch)
 		vb2_buffer_done(&mbuf->vb.vb2_buf, VB2_BUF_STATE_ERROR);
 }
 
+/*
+ * Start of a frame: advance the frame sequence shared by the params and stats
+ * buffers of the channel and send V4L2_EVENT_FRAME_SYNC, as rkisp1_isp_sof()
+ * does. Called with isp->lock held.
+ */
+static void sun60i_isp_frame_start(struct sun60i_isp_ch *ch)
+{
+	struct v4l2_event event = {
+		.type = V4L2_EVENT_FRAME_SYNC,
+	};
+
+	ch->frame_sequence++;
+
+	event.u.frame_sync.frame_sequence = ch->frame_sequence;
+	v4l2_event_queue(ch->subdev.devnode, &event);
+}
+
 static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 {
 	struct sun60i_isp_ch *ch = dev_id;
@@ -360,8 +377,12 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 
 	writel(status, ch->ahb + ISP_AHB_INT_STATUS);
 
+	/*
+	 * PARA_SAVE ends frame ch->frame_sequence: its statistics are in the
+	 * save buffer. It is handled before PARA_LOAD, which starts the next
+	 * frame when both are pending.
+	 */
 	if (status & ISP_IRQ_PARA_SAVE) {
-		ch->frame_count++;
 
 		if (!list_empty(&ch->stats.buf_list)) {
 			struct sun60i_isp_meta_buf *sbuf;
@@ -374,7 +395,7 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 			dst = vb2_plane_vaddr(&sbuf->vb.vb2_buf, 0);
 			if (dst) {
 				dst->version = SUN60I_ISP_STAT_API_V1;
-				dst->frame_id = (u32)ch->frame_count;
+				dst->frame_id = ch->frame_sequence;
 				memcpy(dst->ae,
 				       (u8 *)ch->save_buf + ISP_SAVE_STAT_AE_OFS,
 				       SUN60I_ISP_STAT_AE_SIZE);
@@ -387,15 +408,23 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 				vb2_set_plane_payload(&sbuf->vb.vb2_buf, 0,
 						      sizeof(*dst));
 			}
-			sbuf->vb.sequence = ch->frame_count - 1;
+			sbuf->vb.sequence = ch->frame_sequence;
 			sbuf->vb.vb2_buf.timestamp = ktime_get_ns();
 			vb2_buffer_done(&sbuf->vb.vb2_buf, VB2_BUF_STATE_DONE);
 		}
 	}
 
+	/*
+	 * PARA_LOAD: the ISP has loaded the parameters of a new frame and
+	 * starts it. A load address written now applies to the frame after
+	 * it, so a params buffer switched in here gets frame_sequence + 1, as
+	 * in rkisp1_params_isr().
+	 */
 	if (status & ISP_IRQ_PARA_LOAD) {
 		struct sun60i_isp_meta_buf *mbuf = ch->ready_params;
 		u32 val = readl(ch->ahb + ISP_AHB_CFG0);
+
+		sun60i_isp_frame_start(ch);
 
 		/*
 		 * The ISP has loaded the active buffer for this frame, so the
@@ -413,7 +442,7 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 			if (ch->ready_gamma)
 				val |= ISP_AHB_GAMMA_UPDATE;
 
-			mbuf->vb.sequence = ch->frame_count;
+			mbuf->vb.sequence = ch->frame_sequence + 1;
 			mbuf->vb.vb2_buf.timestamp = ktime_get_ns();
 			vb2_buffer_done(&mbuf->vb.vb2_buf, VB2_BUF_STATE_DONE);
 		}
@@ -671,7 +700,8 @@ static void sun60i_isp_tdm_rx_stop(struct sun60i_isp_ch *ch)
 		readl(isp->tdm_regs + TDM_RX_STATUS_REG(id)),
 		readl(isp->tdm_regs + TDM_TX_CFG0_REG),
 		readl(isp->tdm_regs + TDM_TX_CTRL_ST_REG),
-		ch->tdm_rx_frames, isp->tdm_tx_frames, ch->frame_count);
+		ch->tdm_rx_frames, isp->tdm_tx_frames,
+		(u64)ch->frame_sequence + 1);
 
 	writel(0, isp->tdm_regs + TDM_RX_CFG0_REG(id));
 	ch->tdm_rx_active = false;
@@ -1023,7 +1053,8 @@ static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
 		writel(val, ch->ahb + ISP_AHB_CFG0);
 
 		ch->streaming = true;
-		ch->frame_count = 0;
+		/* The first PARA_LOAD starts frame 0 */
+		ch->frame_sequence = -1;
 		isp->stream_count++;
 
 		spin_unlock_irqrestore(&isp->lock, flags);
@@ -1131,6 +1162,21 @@ static int sun60i_isp_set_fmt(struct v4l2_subdev *sd,
 	return 0;
 }
 
+static int sun60i_isp_subscribe_event(struct v4l2_subdev *sd,
+				      struct v4l2_fh *fh,
+				      struct v4l2_event_subscription *sub)
+{
+	if (sub->type != V4L2_EVENT_FRAME_SYNC || sub->id != 0)
+		return -EINVAL;
+
+	return v4l2_event_subscribe(fh, sub, 0, NULL);
+}
+
+static const struct v4l2_subdev_core_ops sun60i_isp_core_ops = {
+	.subscribe_event = sun60i_isp_subscribe_event,
+	.unsubscribe_event = v4l2_event_subdev_unsubscribe,
+};
+
 static const struct v4l2_subdev_video_ops sun60i_isp_video_ops = {
 	.s_stream = sun60i_isp_s_stream,
 };
@@ -1142,6 +1188,7 @@ static const struct v4l2_subdev_pad_ops sun60i_isp_pad_ops = {
 };
 
 static const struct v4l2_subdev_ops sun60i_isp_subdev_ops = {
+	.core = &sun60i_isp_core_ops,
 	.video = &sun60i_isp_video_ops,
 	.pad = &sun60i_isp_pad_ops,
 };
@@ -1659,7 +1706,8 @@ static int sun60i_isp_setup_channel(struct platform_device *pdev,
 	else
 		snprintf(ch->subdev.name, sizeof(ch->subdev.name), "%s-ch%u",
 			 SUN60I_ISP_NAME, id);
-	ch->subdev.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
+	ch->subdev.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE |
+			    V4L2_SUBDEV_FL_HAS_EVENTS;
 
 	ch->pads[SUN60I_ISP_PAD_SINK].flags = MEDIA_PAD_FL_SINK;
 	ch->pads[SUN60I_ISP_PAD_SOURCE].flags = MEDIA_PAD_FL_SOURCE;

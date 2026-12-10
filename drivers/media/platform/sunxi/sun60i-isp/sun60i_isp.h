@@ -148,7 +148,11 @@ struct sun60i_isp_ch {
 	bool				tdm_rx_active;
 	u64				tdm_rx_frames;
 
-	u64				frame_count;
+	/*
+	 * Sequence number of the current frame, shared by the params and
+	 * stats buffers and the FRAME_SYNC event. Under isp->lock.
+	 */
+	u32				frame_sequence;
 	bool				streaming;
 };
 
