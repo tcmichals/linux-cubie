@@ -138,11 +138,14 @@ struct etnaviv_gpu {
 
 	/*
 	 * NPU completion events can arrive before the NN engine has finished
-	 * writing (Allwinner A733 VIP9000); the IRQ handler waits for idle.
+	 * writing (Allwinner A733 VIP9000): the IRQ handler passes the events
+	 * to the IRQ thread, which waits for idle before signalling fences.
 	 */
+	atomic_t npu_pending_events;
 	u32 npu_idle_waits;
 	u32 npu_idle_timeouts;
 	u32 npu_idle_max_us;
+	u64 npu_idle_total_us;
 	wait_queue_head_t fence_event;
 	u64 fence_context;
 	spinlock_t fence_spinlock;

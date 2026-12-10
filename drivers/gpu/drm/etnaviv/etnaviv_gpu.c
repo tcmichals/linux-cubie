@@ -1015,9 +1015,9 @@ int etnaviv_gpu_debugfs(struct etnaviv_gpu *gpu, struct seq_file *m)
 
 	seq_puts(m, "\tidentity\n");
 	if (gpu->npu_idle_waits || gpu->npu_idle_timeouts)
-		seq_printf(m, "\t npu idle waits: %u, timeouts: %u, max %u us\n",
+		seq_printf(m, "\t npu idle waits: %u, timeouts: %u, max %u us, total %llu us\n",
 			   gpu->npu_idle_waits, gpu->npu_idle_timeouts,
-			   gpu->npu_idle_max_us);
+			   gpu->npu_idle_max_us, gpu->npu_idle_total_us);
 	seq_printf(m, "\t model: 0x%x\n", gpu->identity.model);
 	seq_printf(m, "\t revision: 0x%x\n", gpu->identity.revision);
 	seq_printf(m, "\t product_id: 0x%x\n", gpu->identity.product_id);
@@ -1527,6 +1527,16 @@ static void sync_point_worker(struct work_struct *work)
 	etnaviv_gpu_start_fe(gpu, addr + 2, 2);
 }
 
+/*
+ * Allwinner A733 NPU (VIP9000): fences are signalled only once the core is
+ * idle, from the interrupt thread (see etnaviv_npu_wait_idle()).
+ */
+static bool etnaviv_npu_needs_idle_wait(struct etnaviv_gpu *gpu)
+{
+	return gpu->identity.model == 0x9000 &&
+	       gpu->identity.revision >= 0x9100;
+}
+
 void etnaviv_gpu_recover_hang(struct etnaviv_gem_submit *submit)
 {
 	struct etnaviv_gpu *gpu = submit->gpu;
@@ -1555,6 +1565,15 @@ void etnaviv_gpu_recover_hang(struct etnaviv_gem_submit *submit)
 	mutex_lock(&gpu->lock);
 
 	etnaviv_hw_reset(gpu);
+
+	/*
+	 * NPU events passed to the interrupt thread: let a running thread
+	 * finish, then drop the rest, freed below.
+	 */
+	if (etnaviv_npu_needs_idle_wait(gpu)) {
+		synchronize_irq(gpu->irq);
+		atomic_set(&gpu->npu_pending_events, 0);
+	}
 
 	/* complete all events, the GPU won't do it after the reset */
 	spin_lock(&gpu->event_spinlock);
@@ -1622,8 +1641,16 @@ static void dump_mmu_fault(struct etnaviv_gpu *gpu)
  * milliseconds later. Wait for every module except the front end (which keeps
  * running the WAIT/LINK loop) to report idle before signalling fences, as the
  * vendor driver's EXPECT_IDLE_VALUE_NOT_FE check does.
+ *
+ * The wait can take more than a millisecond, so it does not run in the hard
+ * interrupt handler: that handler acknowledges the interrupt and handles the
+ * bus and MMU errors, then passes the event bits to the interrupt thread,
+ * which polls with sleeps and signals the fences. All events of this core
+ * go through that one thread, which handles them in the order the
+ * interrupts came, so fences are not reordered.
  */
 #define ETNAVIV_NPU_IDLE_NOT_FE		0x7ffffffe
+#define ETNAVIV_NPU_IDLE_POLL_US	10
 #define ETNAVIV_NPU_IDLE_TIMEOUT_US	5000
 
 static void etnaviv_npu_wait_idle(struct etnaviv_gpu *gpu)
@@ -1632,12 +1659,14 @@ static void etnaviv_npu_wait_idle(struct etnaviv_gpu *gpu)
 	u32 idle, us;
 	int ret;
 
-	ret = readl_poll_timeout_atomic(gpu->mmio + VIVS_HI_IDLE_STATE, idle,
-					(idle & ETNAVIV_NPU_IDLE_NOT_FE) ==
-					ETNAVIV_NPU_IDLE_NOT_FE,
-					1, ETNAVIV_NPU_IDLE_TIMEOUT_US);
+	ret = readl_poll_timeout(gpu->mmio + VIVS_HI_IDLE_STATE, idle,
+				 (idle & ETNAVIV_NPU_IDLE_NOT_FE) ==
+				 ETNAVIV_NPU_IDLE_NOT_FE,
+				 ETNAVIV_NPU_IDLE_POLL_US,
+				 ETNAVIV_NPU_IDLE_TIMEOUT_US);
 	us = ktime_us_delta(ktime_get(), start);
 	gpu->npu_idle_waits++;
+	gpu->npu_idle_total_us += us;
 	if (us > gpu->npu_idle_max_us)
 		gpu->npu_idle_max_us = us;
 	if (ret) {
@@ -1645,6 +1674,49 @@ static void etnaviv_npu_wait_idle(struct etnaviv_gpu *gpu)
 		dev_warn_ratelimited(gpu->dev,
 				     "NPU not idle after completion event: 0x%08x\n",
 				     idle);
+	}
+}
+
+/* Signal the fences of the completed events in @intr */
+static void etnaviv_gpu_complete_events(struct etnaviv_gpu *gpu, u32 intr,
+					ktime_t now)
+{
+	int event;
+
+	while ((event = ffs(intr)) != 0) {
+		struct dma_fence *fence;
+
+		event -= 1;
+
+		intr &= ~(1 << event);
+
+		dev_dbg(gpu->dev, "event %u\n", event);
+
+		if (gpu->event[event].sync_point) {
+			gpu->sync_point_event = event;
+			queue_work(gpu->wq, &gpu->sync_point_work);
+		}
+
+		fence = gpu->event[event].fence;
+		if (!fence)
+			continue;
+
+		gpu->event[event].fence = NULL;
+
+		/*
+		 * Events can be processed out of order.  Eg,
+		 * - allocate and queue event 0
+		 * - allocate event 1
+		 * - event 0 completes, we process it
+		 * - allocate and queue event 0
+		 * - event 1 and event 0 complete
+		 * we can end up processing event 0 first, then 1.
+		 */
+		if (fence_after(fence->seqno, gpu->completed_fence))
+			gpu->completed_fence = fence->seqno;
+		dma_fence_signal_timestamp(fence, now);
+
+		event_free(gpu, event);
 	}
 }
 
@@ -1657,15 +1729,8 @@ static irqreturn_t irq_handler(int irq, void *data)
 
 	if (intr != 0) {
 		ktime_t now = ktime_get();
-		int event;
 
 		pm_runtime_mark_last_busy(gpu->dev);
-
-		if (gpu->identity.model == 0x9000 &&
-		    gpu->identity.revision >= 0x9100 &&
-		    (intr & ~(VIVS_HI_INTR_ACKNOWLEDGE_AXI_BUS_ERROR |
-			      VIVS_HI_INTR_ACKNOWLEDGE_MMU_EXCEPTION)))
-			etnaviv_npu_wait_idle(gpu);
 
 		dev_dbg(gpu->dev, "intr 0x%08x\n", intr);
 
@@ -1681,46 +1746,32 @@ static irqreturn_t irq_handler(int irq, void *data)
 			intr &= ~VIVS_HI_INTR_ACKNOWLEDGE_MMU_EXCEPTION;
 		}
 
-		while ((event = ffs(intr)) != 0) {
-			struct dma_fence *fence;
-
-			event -= 1;
-
-			intr &= ~(1 << event);
-
-			dev_dbg(gpu->dev, "event %u\n", event);
-
-			if (gpu->event[event].sync_point) {
-				gpu->sync_point_event = event;
-				queue_work(gpu->wq, &gpu->sync_point_work);
-			}
-
-			fence = gpu->event[event].fence;
-			if (!fence)
-				continue;
-
-			gpu->event[event].fence = NULL;
-
-			/*
-			 * Events can be processed out of order.  Eg,
-			 * - allocate and queue event 0
-			 * - allocate event 1
-			 * - event 0 completes, we process it
-			 * - allocate and queue event 0
-			 * - event 1 and event 0 complete
-			 * we can end up processing event 0 first, then 1.
-			 */
-			if (fence_after(fence->seqno, gpu->completed_fence))
-				gpu->completed_fence = fence->seqno;
-			dma_fence_signal_timestamp(fence, now);
-
-			event_free(gpu, event);
+		if (intr && etnaviv_npu_needs_idle_wait(gpu)) {
+			atomic_or(intr, &gpu->npu_pending_events);
+			return IRQ_WAKE_THREAD;
 		}
+
+		etnaviv_gpu_complete_events(gpu, intr, now);
 
 		ret = IRQ_HANDLED;
 	}
 
 	return ret;
+}
+
+/* NPU events passed on by irq_handler(): wait for idle, then signal */
+static irqreturn_t irq_thread(int irq, void *data)
+{
+	struct etnaviv_gpu *gpu = data;
+	u32 intr = atomic_xchg(&gpu->npu_pending_events, 0);
+
+	if (!intr)
+		return IRQ_HANDLED;
+
+	etnaviv_npu_wait_idle(gpu);
+	etnaviv_gpu_complete_events(gpu, intr, ktime_get());
+
+	return IRQ_HANDLED;
 }
 
 static int etnaviv_gpu_clk_enable(struct etnaviv_gpu *gpu)
@@ -2001,8 +2052,8 @@ static int etnaviv_gpu_platform_probe(struct platform_device *pdev)
 	if (gpu->irq < 0)
 		return gpu->irq;
 
-	err = devm_request_irq(dev, gpu->irq, irq_handler, 0,
-			       dev_name(dev), gpu);
+	err = devm_request_threaded_irq(dev, gpu->irq, irq_handler,
+					irq_thread, 0, dev_name(dev), gpu);
 	if (err) {
 		dev_err(dev, "failed to request IRQ%u: %d\n", gpu->irq, err);
 		return err;
