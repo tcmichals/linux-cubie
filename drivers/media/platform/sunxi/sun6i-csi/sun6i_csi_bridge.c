@@ -482,7 +482,7 @@ static int sun6i_csi_bridge_s_stream(struct v4l2_subdev *subdev, int on)
 		ret = v4l2_subdev_call(bridge->source_isp.subdev, video,
 				       s_stream, 1);
 		if (ret && ret != -ENOIOCTLCMD)
-			goto disable_pm;
+			goto disable_irq;
 	}
 
 	ops->bridge_enable(csi_dev);
@@ -497,16 +497,28 @@ disable:
 	if (capture_streaming)
 		ops->irq_disable(csi_dev);
 
+	/*
+	 * Stop the ISP, which first stops its TDM input, before the CSI
+	 * parser and the capture DMA it writes to, like the vendor driver
+	 * (vin.c: TDM RX, CSI, sensor, ISP, then the capture DMA).
+	 */
+	if (use_isp)
+		v4l2_subdev_call(bridge->source_isp.subdev, video,
+				 s_stream, 0);
+
 	ops->bridge_disable(csi_dev);
 
 	if (!on && csi_dev->variant->source_stream_last)
 		v4l2_subdev_call(source_subdev, video, s_stream, 0);
 
-	if (use_isp)
-		v4l2_subdev_call(bridge->source_isp.subdev, video,
-				 s_stream, 0);
+	pm_runtime_put(dev);
 
-disable_pm:
+	return ret;
+
+disable_irq:
+	if (capture_streaming)
+		ops->irq_disable(csi_dev);
+
 	pm_runtime_put(dev);
 
 	return ret;
