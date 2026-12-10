@@ -118,6 +118,7 @@ struct sun60i_isp_ch {
 
 	struct v4l2_subdev		subdev;
 	struct media_pad		pads[SUN60I_ISP_NUM_PADS];
+	/* Active sink format, latched at stream start */
 	struct v4l2_mbus_framefmt	format;
 
 	/* Coherent DMA parameter buffers */

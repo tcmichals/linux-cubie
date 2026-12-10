@@ -572,19 +572,53 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
+/* Sink formats: 10-bit Bayer, the only input the driver sets up */
+static const struct {
+	u32 code;
+	u32 bayer;
+} sun60i_isp_sink_formats[] = {
+	{ MEDIA_BUS_FMT_SBGGR10_1X10, ISP_BGGR },
+	{ MEDIA_BUS_FMT_SGBRG10_1X10, ISP_GBRG },
+	{ MEDIA_BUS_FMT_SGRBG10_1X10, ISP_GRBG },
+	{ MEDIA_BUS_FMT_SRGGB10_1X10, ISP_RGGB },
+};
+
+#define SUN60I_ISP_SRC_CODE	MEDIA_BUS_FMT_UYVY8_1X16
+
+/*
+ * Input size limits: ISP602 minimum 320x192, width a multiple of 8, height
+ * of 2 (Allwinner Linux ISP guide, table 2-1); maximum 5664x4248 in offline
+ * mode, the only mode the driver uses (A733 user manual, CSIC features).
+ */
+#define SUN60I_ISP_MIN_WIDTH	320
+#define SUN60I_ISP_MIN_HEIGHT	192
+#define SUN60I_ISP_MAX_WIDTH	5664
+#define SUN60I_ISP_MAX_HEIGHT	4248
+#define SUN60I_ISP_WIDTH_ALIGN	8
+#define SUN60I_ISP_HEIGHT_ALIGN	2
+#define SUN60I_ISP_DEF_WIDTH	1920
+#define SUN60I_ISP_DEF_HEIGHT	1080
+
+static int sun60i_isp_sink_format_index(u32 code)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(sun60i_isp_sink_formats); i++)
+		if (sun60i_isp_sink_formats[i].code == code)
+			return i;
+
+	return -EINVAL;
+}
+
+/* @code is a validated sink format */
 static u32 sun60i_isp_mbus_to_bayer(u32 code)
 {
-	switch (code) {
-	case MEDIA_BUS_FMT_SBGGR10_1X10:
-		return ISP_BGGR;
-	case MEDIA_BUS_FMT_SRGGB10_1X10:
-		return ISP_RGGB;
-	case MEDIA_BUS_FMT_SGRBG10_1X10:
-		return ISP_GRBG;
-	case MEDIA_BUS_FMT_SGBRG10_1X10:
-	default:
-		return ISP_GBRG;
-	}
+	int i = sun60i_isp_sink_format_index(code);
+
+	if (WARN_ON(i < 0))
+		i = 0;
+
+	return sun60i_isp_sink_formats[i].bayer;
 }
 
 static irqreturn_t sun60i_isp_tdm_irq_handler(int irq, void *dev_id)
@@ -1065,6 +1099,7 @@ static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
 {
 	struct sun60i_isp_ch *ch = to_sun60i_isp_ch(sd);
 	struct sun60i_isp_dev *isp = ch->isp;
+	struct v4l2_subdev_state *state;
 	struct sun60i_isp_meta_buf *mbuf;
 	unsigned long flags;
 	u32 val;
@@ -1080,6 +1115,12 @@ static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
 			mutex_unlock(&isp->stream_lock);
 			return 0;
 		}
+
+		/* Latch the validated sink format for this session */
+		state = v4l2_subdev_lock_and_get_active_state(sd);
+		ch->format = *v4l2_subdev_state_get_format(state,
+							   SUN60I_ISP_PAD_SINK);
+		v4l2_subdev_unlock_state(state);
 
 		if (use_tdm) {
 			ret = sun60i_isp_tdm_alloc_ch_bufs(ch, ch->format.width,
@@ -1192,65 +1233,70 @@ static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
 	return 0;
 }
 
+static bool sun60i_isp_is_meta_pad(unsigned int pad)
+{
+	return pad == SUN60I_ISP_PAD_PARAMS || pad == SUN60I_ISP_PAD_STATS;
+}
+
 static int sun60i_isp_enum_mbus_code(struct v4l2_subdev *sd,
 				     struct v4l2_subdev_state *state,
 				     struct v4l2_subdev_mbus_code_enum *code)
 {
 	if (code->pad == SUN60I_ISP_PAD_SINK) {
-		switch (code->index) {
-		case 0:
-			code->code = MEDIA_BUS_FMT_SGBRG10_1X10;
-			break;
-		case 1:
-			code->code = MEDIA_BUS_FMT_SBGGR10_1X10;
-			break;
-		case 2:
-			code->code = MEDIA_BUS_FMT_SGRBG10_1X10;
-			break;
-		case 3:
-			code->code = MEDIA_BUS_FMT_SRGGB10_1X10;
-			break;
-		default:
+		if (code->index >= ARRAY_SIZE(sun60i_isp_sink_formats))
 			return -EINVAL;
-		}
-	} else if (code->pad == SUN60I_ISP_PAD_SOURCE) {
-		switch (code->index) {
-		case 0:
-			code->code = MEDIA_BUS_FMT_UYVY8_1X16;
-			break;
-		case 1:
-			code->code = MEDIA_BUS_FMT_YUYV8_1_5X8;
-			break;
-		default:
-			return -EINVAL;
-		}
-	} else {
-		return -EINVAL;
+		code->code = sun60i_isp_sink_formats[code->index].code;
+		return 0;
 	}
+
+	if (code->index > 0)
+		return -EINVAL;
+
+	code->code = sun60i_isp_is_meta_pad(code->pad) ?
+		     MEDIA_BUS_FMT_METADATA_FIXED : SUN60I_ISP_SRC_CODE;
 
 	return 0;
 }
 
-static int sun60i_isp_get_fmt(struct v4l2_subdev *sd,
-			      struct v4l2_subdev_state *state,
-			      struct v4l2_subdev_format *fmt)
+static int sun60i_isp_enum_frame_size(struct v4l2_subdev *sd,
+				      struct v4l2_subdev_state *state,
+				      struct v4l2_subdev_frame_size_enum *fse)
 {
-	struct sun60i_isp_ch *ch = to_sun60i_isp_ch(sd);
+	if (fse->index > 0 || sun60i_isp_is_meta_pad(fse->pad))
+		return -EINVAL;
 
-	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
-		struct v4l2_mbus_framefmt *try_fmt;
-
-		try_fmt = v4l2_subdev_state_get_format(state, fmt->pad);
-		if (!try_fmt)
+	if (fse->pad == SUN60I_ISP_PAD_SINK) {
+		if (sun60i_isp_sink_format_index(fse->code) < 0)
 			return -EINVAL;
-		fmt->format = *try_fmt;
-	} else {
-		fmt->format = ch->format;
-		if (fmt->pad == SUN60I_ISP_PAD_SOURCE)
-			fmt->format.code = MEDIA_BUS_FMT_UYVY8_1X16;
+	} else if (fse->code != SUN60I_ISP_SRC_CODE) {
+		return -EINVAL;
 	}
 
+	fse->min_width = SUN60I_ISP_MIN_WIDTH;
+	fse->min_height = SUN60I_ISP_MIN_HEIGHT;
+	fse->max_width = SUN60I_ISP_MAX_WIDTH;
+	fse->max_height = SUN60I_ISP_MAX_HEIGHT;
+
 	return 0;
+}
+
+/* The source has the sink size: the ISP has no scaler or crop here */
+static void sun60i_isp_propagate(struct v4l2_subdev_state *state)
+{
+	const struct v4l2_mbus_framefmt *sink;
+	struct v4l2_mbus_framefmt *src;
+
+	sink = v4l2_subdev_state_get_format(state, SUN60I_ISP_PAD_SINK);
+	src = v4l2_subdev_state_get_format(state, SUN60I_ISP_PAD_SOURCE);
+
+	src->width = sink->width;
+	src->height = sink->height;
+	src->code = SUN60I_ISP_SRC_CODE;
+	src->field = V4L2_FIELD_NONE;
+	src->colorspace = V4L2_COLORSPACE_SRGB;
+	src->xfer_func = V4L2_XFER_FUNC_DEFAULT;
+	src->ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
+	src->quantization = V4L2_QUANTIZATION_DEFAULT;
 }
 
 static int sun60i_isp_set_fmt(struct v4l2_subdev *sd,
@@ -1258,21 +1304,64 @@ static int sun60i_isp_set_fmt(struct v4l2_subdev *sd,
 			      struct v4l2_subdev_format *fmt)
 {
 	struct sun60i_isp_ch *ch = to_sun60i_isp_ch(sd);
+	struct v4l2_mbus_framefmt *sink;
 
-	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
-		struct v4l2_mbus_framefmt *try_fmt;
+	/* Only the sink format can be set; other pads follow from it */
+	if (fmt->pad != SUN60I_ISP_PAD_SINK)
+		return v4l2_subdev_get_fmt(sd, state, fmt);
 
-		try_fmt = v4l2_subdev_state_get_format(state, fmt->pad);
-		if (!try_fmt)
-			return -EINVAL;
-		*try_fmt = fmt->format;
-	} else {
-		if (fmt->pad == SUN60I_ISP_PAD_SINK) {
-			ch->format = fmt->format;
-		} else {
-			fmt->format = ch->format;
-			fmt->format.code = MEDIA_BUS_FMT_UYVY8_1X16;
-		}
+	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE && READ_ONCE(ch->streaming))
+		return -EBUSY;
+
+	sink = v4l2_subdev_state_get_format(state, SUN60I_ISP_PAD_SINK);
+
+	if (sun60i_isp_sink_format_index(fmt->format.code) < 0)
+		fmt->format.code = sun60i_isp_sink_formats[0].code;
+
+	fmt->format.width = clamp_t(u32, ALIGN(fmt->format.width,
+					       SUN60I_ISP_WIDTH_ALIGN),
+				    SUN60I_ISP_MIN_WIDTH, SUN60I_ISP_MAX_WIDTH);
+	fmt->format.height = clamp_t(u32, ALIGN(fmt->format.height,
+						SUN60I_ISP_HEIGHT_ALIGN),
+				     SUN60I_ISP_MIN_HEIGHT,
+				     SUN60I_ISP_MAX_HEIGHT);
+	fmt->format.field = V4L2_FIELD_NONE;
+	fmt->format.colorspace = V4L2_COLORSPACE_RAW;
+	fmt->format.xfer_func = V4L2_XFER_FUNC_NONE;
+	fmt->format.ycbcr_enc = V4L2_YCBCR_ENC_601;
+	fmt->format.quantization = V4L2_QUANTIZATION_FULL_RANGE;
+
+	*sink = fmt->format;
+	sun60i_isp_propagate(state);
+
+	return 0;
+}
+
+static int sun60i_isp_init_state(struct v4l2_subdev *sd,
+				 struct v4l2_subdev_state *state)
+{
+	struct v4l2_mbus_framefmt *fmt;
+	unsigned int pad;
+
+	fmt = v4l2_subdev_state_get_format(state, SUN60I_ISP_PAD_SINK);
+	*fmt = (struct v4l2_mbus_framefmt) {
+		.width = SUN60I_ISP_DEF_WIDTH,
+		.height = SUN60I_ISP_DEF_HEIGHT,
+		.code = sun60i_isp_sink_formats[0].code,
+		.field = V4L2_FIELD_NONE,
+		.colorspace = V4L2_COLORSPACE_RAW,
+		.xfer_func = V4L2_XFER_FUNC_NONE,
+		.ycbcr_enc = V4L2_YCBCR_ENC_601,
+		.quantization = V4L2_QUANTIZATION_FULL_RANGE,
+	};
+	sun60i_isp_propagate(state);
+
+	for (pad = SUN60I_ISP_PAD_PARAMS; pad <= SUN60I_ISP_PAD_STATS; pad++) {
+		fmt = v4l2_subdev_state_get_format(state, pad);
+		*fmt = (struct v4l2_mbus_framefmt) {
+			.code = MEDIA_BUS_FMT_METADATA_FIXED,
+			.field = V4L2_FIELD_NONE,
+		};
 	}
 
 	return 0;
@@ -1366,8 +1455,14 @@ static const struct v4l2_subdev_video_ops sun60i_isp_video_ops = {
 
 static const struct v4l2_subdev_pad_ops sun60i_isp_pad_ops = {
 	.enum_mbus_code = sun60i_isp_enum_mbus_code,
-	.get_fmt = sun60i_isp_get_fmt,
+	.enum_frame_size = sun60i_isp_enum_frame_size,
+	.get_fmt = v4l2_subdev_get_fmt,
 	.set_fmt = sun60i_isp_set_fmt,
+	.link_validate = v4l2_subdev_link_validate_default,
+};
+
+static const struct media_entity_operations sun60i_isp_entity_ops = {
+	.link_validate = v4l2_subdev_link_validate,
 };
 
 static const struct v4l2_subdev_ops sun60i_isp_subdev_ops = {
@@ -1841,6 +1936,7 @@ static void sun60i_isp_subdev_unregistered(struct v4l2_subdev *sd)
 }
 
 static const struct v4l2_subdev_internal_ops sun60i_isp_internal_ops = {
+	.init_state = sun60i_isp_init_state,
 	.registered = sun60i_isp_subdev_registered,
 	.unregistered = sun60i_isp_subdev_unregistered,
 };
@@ -1957,6 +2053,7 @@ static int sun60i_isp_setup_channel(struct platform_device *pdev,
 	ch->pads[SUN60I_ISP_PAD_PARAMS].flags = MEDIA_PAD_FL_SINK;
 	ch->pads[SUN60I_ISP_PAD_STATS].flags = MEDIA_PAD_FL_SOURCE;
 	ch->subdev.entity.function = MEDIA_ENT_F_PROC_VIDEO_ISP;
+	ch->subdev.entity.ops = &sun60i_isp_entity_ops;
 
 	ret = media_entity_pads_init(&ch->subdev.entity, SUN60I_ISP_NUM_PADS,
 				     ch->pads);
@@ -1967,16 +2064,20 @@ static int sun60i_isp_setup_channel(struct platform_device *pdev,
 		return ret;
 	}
 
-	/* Default 1080p format */
-	ch->format.width = 1920;
-	ch->format.height = 1080;
-	ch->format.code = MEDIA_BUS_FMT_SGBRG10_1X10;
-	ch->format.field = V4L2_FIELD_NONE;
+	ret = v4l2_subdev_init_finalize(&ch->subdev);
+	if (ret) {
+		media_entity_cleanup(&ch->subdev.entity);
+		if (id > 0)
+			fwnode_handle_put(fwnode);
+		sun60i_isp_free_ch_dma(ch);
+		return ret;
+	}
 
 	ret = v4l2_async_register_subdev(&ch->subdev);
 	if (ret) {
 		dev_err(dev, "failed to register v4l2 async subdev ch%u: %d\n",
 			id, ret);
+		v4l2_subdev_cleanup(&ch->subdev);
 		media_entity_cleanup(&ch->subdev.entity);
 		if (id > 0)
 			fwnode_handle_put(fwnode);
@@ -1994,6 +2095,7 @@ static void sun60i_isp_cleanup_channel(struct sun60i_isp_ch *ch)
 		return;
 
 	v4l2_async_unregister_subdev(&ch->subdev);
+	v4l2_subdev_cleanup(&ch->subdev);
 	media_entity_cleanup(&ch->subdev.entity);
 	if (ch->subdev.fwnode && ch->subdev.fwnode != dev_fwnode(ch->isp->dev))
 		fwnode_handle_put(ch->subdev.fwnode);
