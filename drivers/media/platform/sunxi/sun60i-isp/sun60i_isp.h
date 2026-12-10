@@ -36,6 +36,9 @@
 #define SUN60I_ISP_PAD_STATS	3
 #define SUN60I_ISP_NUM_PADS	4
 
+#define SUN60I_ISP_NUM_ERRORS		10
+#define SUN60I_ISP_TDM_NUM_ERRORS	11
+
 /*
  * Three load buffers: the one the ISP loads from (active), the one it loaded
  * from before the last switch (retiring, kept until the next PARA_LOAD) and
@@ -152,7 +155,12 @@ struct sun60i_isp_ch {
 	dma_addr_t			tdm_dma[TDM_OFFLINE_BUF_NUM];
 	size_t				tdm_buf_size;
 	bool				tdm_rx_active;
-	u64				tdm_rx_frames;
+	unsigned long			tdm_rx_frames;
+
+	/* Interrupt error counters, index of sun60i_isp_errors[] */
+	unsigned long			errors[SUN60I_ISP_NUM_ERRORS];
+	/* An error interrupt came during the current frame */
+	bool				frame_error;
 
 	/*
 	 * Sequence number of the current frame, shared by the params and
@@ -179,6 +187,8 @@ struct sun60i_isp_dev {
 	int				stream_count;
 	bool				tdm_active;
 	u64				tdm_tx_frames;
+	unsigned long			tdm_errors[SUN60I_ISP_TDM_NUM_ERRORS];
+	struct dentry			*debugfs_dir;
 	wait_queue_head_t		tdm_wq;
 
 	struct mutex			stream_lock;

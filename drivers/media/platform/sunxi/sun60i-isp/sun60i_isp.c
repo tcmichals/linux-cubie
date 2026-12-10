@@ -10,6 +10,7 @@
 
 #include <linux/bitfield.h>
 #include <linux/clk.h>
+#include <linux/debugfs.h>
 #include <linux/device.h>
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
@@ -51,6 +52,34 @@ static_assert(offsetof(struct sun60i_isp_stat_buffer, hist0) ==
 
 /* Longest wait at stream stop for the ISP or TDM to finish a frame */
 #define SUN60I_ISP_STOP_TIMEOUT_US	100000
+
+static const struct sun60i_isp_event {
+	u32 mask;
+	const char *name;
+} sun60i_isp_errors[SUN60I_ISP_NUM_ERRORS] = {
+	{ ISP_IRQ_HB_SHORT, "hb_short" },
+	{ ISP_IRQ_CFG_ERROR, "cfg_error" },
+	{ ISP_IRQ_FRAME_LOST, "frame_lost" },
+	{ ISP_IRQ_INTER_FIFO_FULL, "inter_fifo_full" },
+	{ ISP_IRQ_WDMA_FIFO_FULL, "wdma_fifo_full" },
+	{ ISP_IRQ_WDMA_OVER_BND, "wdma_over_bnd" },
+	{ ISP_IRQ_RDMA_FIFO_FULL, "rdma_fifo_full" },
+	{ ISP_IRQ_LBC_ERROR, "lbc_error" },
+	{ ISP_IRQ_DDR_RW_ERROR, "ddr_rw_error" },
+	{ ISP_IRQ_AHB_MBUS_W, "ahb_mbus_w" },
+}, sun60i_isp_tdm_errors[SUN60I_ISP_TDM_NUM_ERRORS] = {
+	{ TDM_IRQ_RX_FRM_LOST, "rx_frm_lost" },
+	{ TDM_IRQ_RX_FRM_ERR, "rx_frm_err" },
+	{ TDM_IRQ_RX_BTYPE_ERR, "rx_btype_err" },
+	{ TDM_IRQ_RX_BUF_FULL, "rx_buf_full" },
+	{ TDM_IRQ_RX_COMP_ERR, "rx_comp_err" },
+	{ TDM_IRQ_RX_FIFO_FULL, "rx_fifo_full" },
+	{ TDM_IRQ_LBC_ERR, "lbc_err" },
+	{ TDM_IRQ_TX_FIFO_UNDER, "tx_fifo_under" },
+	{ TDM_IRQ_SPEED_DN_FIFO_FULL, "speed_dn_fifo_full" },
+	{ TDM_IRQ_SPEED_DN_HSYNC, "speed_dn_hsync" },
+	{ TDM_IRQ_LBC_FIFO_FULL, "lbc_fifo_full" },
+};
 
 static bool tdm_offline = true;
 module_param(tdm_offline, bool, 0644);
@@ -355,6 +384,7 @@ static void sun60i_isp_frame_start(struct sun60i_isp_ch *ch)
 	};
 
 	ch->frame_sequence++;
+	ch->frame_error = false;
 
 	event.u.frame_sync.frame_sequence = ch->frame_sequence;
 	v4l2_event_queue(ch->subdev.devnode, &event);
@@ -402,7 +432,8 @@ static void sun60i_isp_stats_save(struct sun60i_isp_ch *ch)
 	if (buf) {
 		buf->vb.sequence = ch->frame_sequence;
 		buf->vb.vb2_buf.timestamp = ktime_get_ns();
-		vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
+		vb2_buffer_done(&buf->vb.vb2_buf, ch->frame_error ?
+				VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
 	}
 
 	ch->stats_cur = ch->stats_next;
@@ -448,6 +479,7 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 	struct sun60i_isp_ch *ch = dev_id;
 	struct sun60i_isp_dev *isp = ch->isp;
 	unsigned int id = ch->id;
+	unsigned int i;
 	u32 status;
 
 	spin_lock(&isp->lock);
@@ -475,6 +507,10 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 	 * save buffer. It is handled before PARA_LOAD, which starts the next
 	 * frame when both are pending.
 	 */
+	/* An error marks the statistics of the current frame */
+	if (status & ISP_IRQ_ERRORS)
+		ch->frame_error = true;
+
 	if (status & ISP_IRQ_PARA_SAVE)
 		sun60i_isp_stats_save(ch);
 
@@ -519,6 +555,10 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 	}
 
 	if (unlikely(status & ISP_IRQ_ERRORS)) {
+		for (i = 0; i < ARRAY_SIZE(sun60i_isp_errors); i++)
+			if (status & sun60i_isp_errors[i].mask)
+				ch->errors[i]++;
+
 		dev_warn_ratelimited(isp->dev,
 				     "ISP ch%u IRQ error status: 0x%08x (inter0: 0x%08x, inter1: 0x%08x, inter2: 0x%08x)\n",
 				     id, status,
@@ -551,6 +591,7 @@ static irqreturn_t sun60i_isp_tdm_irq_handler(int irq, void *dev_id)
 {
 	struct sun60i_isp_dev *isp = dev_id;
 	u32 status, st0 = 0, st1 = 0;
+	unsigned int i;
 
 	spin_lock(&isp->lock);
 
@@ -578,6 +619,10 @@ static irqreturn_t sun60i_isp_tdm_irq_handler(int irq, void *dev_id)
 	}
 
 	if (unlikely(status & TDM_IRQ_ERRORS)) {
+		for (i = 0; i < ARRAY_SIZE(sun60i_isp_tdm_errors); i++)
+			if (status & sun60i_isp_tdm_errors[i].mask)
+				isp->tdm_errors[i]++;
+
 		st0 = readl(isp->tdm_regs + TDM_INTERNAL_STATUS0_REG);
 		st1 = readl(isp->tdm_regs + TDM_INTERNAL_STATUS1_REG);
 		if (st0)
@@ -756,7 +801,7 @@ static void sun60i_isp_tdm_rx_stop(struct sun60i_isp_ch *ch)
 	unsigned int id = ch->id;
 
 	dev_dbg(isp->dev,
-		"TDM ch%u stop: gcfg=0x%08x ist=0x%08x rx_cfg=0x%08x rx_fe=0x%08x rx_st=0x%08x tx_cfg=0x%08x tx_st=0x%08x rx_f=%llu tx_f=%llu isp_f=%llu\n",
+		"TDM ch%u stop: gcfg=0x%08x ist=0x%08x rx_cfg=0x%08x rx_fe=0x%08x rx_st=0x%08x tx_cfg=0x%08x tx_st=0x%08x rx_f=%lu tx_f=%llu isp_f=%llu\n",
 		id,
 		readl(isp->tdm_regs + TDM_GLOBAL_CFG0_REG),
 		readl(isp->tdm_regs + TDM_INT_STATUS0_REG),
@@ -1243,7 +1288,74 @@ static int sun60i_isp_subscribe_event(struct v4l2_subdev *sd,
 	return v4l2_event_subscribe(fh, sub, 0, NULL);
 }
 
+/*
+ * Error and frame counters, for VIDIOC_LOG_STATUS and debugfs, as
+ * imx-mipi-csis (mipi_csis_log_counters()) and rkisp1-debug.c do.
+ */
+static int sun60i_isp_log_status(struct v4l2_subdev *sd)
+{
+	struct sun60i_isp_ch *ch = to_sun60i_isp_ch(sd);
+	struct sun60i_isp_dev *isp = ch->isp;
+	unsigned long flags;
+	unsigned int i;
+
+	spin_lock_irqsave(&isp->lock, flags);
+
+	dev_info(isp->dev, "ch%u: streaming %u, frame sequence %u\n",
+		 ch->id, ch->streaming, ch->frame_sequence);
+	for (i = 0; i < ARRAY_SIZE(sun60i_isp_errors); i++)
+		if (ch->errors[i])
+			dev_info(isp->dev, "ch%u: %s: %lu\n", ch->id,
+				 sun60i_isp_errors[i].name, ch->errors[i]);
+
+	dev_info(isp->dev, "tdm: rx%u frames %lu, tx frames %llu\n", ch->id,
+		 ch->tdm_rx_frames, isp->tdm_tx_frames);
+	for (i = 0; i < ARRAY_SIZE(sun60i_isp_tdm_errors); i++)
+		if (isp->tdm_errors[i])
+			dev_info(isp->dev, "tdm: %s: %lu\n",
+				 sun60i_isp_tdm_errors[i].name,
+				 isp->tdm_errors[i]);
+
+	spin_unlock_irqrestore(&isp->lock, flags);
+
+	return 0;
+}
+
+static void sun60i_isp_debugfs_init(struct sun60i_isp_dev *isp)
+{
+	struct dentry *dir;
+	unsigned int i, c;
+	char name[8];
+
+	isp->debugfs_dir = debugfs_create_dir(dev_name(isp->dev), NULL);
+
+	for (c = 0; c < SUN60I_ISP_MAX_CH; c++) {
+		struct sun60i_isp_ch *ch = &isp->ch[c];
+
+		if (!ch->registered)
+			continue;
+
+		snprintf(name, sizeof(name), "ch%u", c);
+		dir = debugfs_create_dir(name, isp->debugfs_dir);
+		for (i = 0; i < ARRAY_SIZE(sun60i_isp_errors); i++)
+			debugfs_create_ulong(sun60i_isp_errors[i].name, 0444,
+					     dir, &ch->errors[i]);
+		debugfs_create_ulong("tdm_rx_frames", 0444, dir,
+				     &ch->tdm_rx_frames);
+	}
+
+	if (!isp->tdm_regs)
+		return;
+
+	dir = debugfs_create_dir("tdm", isp->debugfs_dir);
+	for (i = 0; i < ARRAY_SIZE(sun60i_isp_tdm_errors); i++)
+		debugfs_create_ulong(sun60i_isp_tdm_errors[i].name, 0444, dir,
+				     &isp->tdm_errors[i]);
+	debugfs_create_u64("tx_frames", 0444, dir, &isp->tdm_tx_frames);
+}
+
 static const struct v4l2_subdev_core_ops sun60i_isp_core_ops = {
+	.log_status = sun60i_isp_log_status,
 	.subscribe_event = sun60i_isp_subscribe_event,
 	.unsubscribe_event = v4l2_event_subdev_unsubscribe,
 };
@@ -1983,6 +2095,8 @@ static int sun60i_isp_probe(struct platform_device *pdev)
 			goto err_cleanup_ch;
 	}
 
+	sun60i_isp_debugfs_init(isp);
+
 	return 0;
 
 err_cleanup_ch:
@@ -1996,6 +2110,8 @@ static void sun60i_isp_remove(struct platform_device *pdev)
 {
 	struct sun60i_isp_dev *isp = platform_get_drvdata(pdev);
 	int i;
+
+	debugfs_remove_recursive(isp->debugfs_dir);
 
 	for (i = SUN60I_ISP_MAX_CH - 1; i >= 0; i--)
 		sun60i_isp_cleanup_channel(&isp->ch[i]);
