@@ -6,6 +6,8 @@
 
 #include <linux/bitfield.h>
 #include <linux/clk.h>
+#include <linux/debugfs.h>
+#include <linux/interrupt.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
@@ -403,7 +405,38 @@ static const struct v4l2_subdev_pad_ops sun6i_mipi_csi2_pad_ops = {
 	.set_fmt	= sun6i_mipi_csi2_set_fmt,
 };
 
+static const char * const sun6i_mipi_csi2_error_names[] = {
+	"frame_sync_err", "line_sync_err", "ecc_warning", "ecc_err",
+	"checksum_err", "eot_err", "lane_fifo_overflow", "lane_no_valid",
+};
+
+static_assert(ARRAY_SIZE(sun6i_mipi_csi2_error_names) ==
+	      SUN6I_MIPI_CSI2_NUM_ERRORS);
+
+/* Non-zero error counters, as mipi_csis_log_counters() in imx-mipi-csis */
+static int sun6i_mipi_csi2_log_status(struct v4l2_subdev *subdev)
+{
+	struct sun6i_mipi_csi2_device *csi2_dev = v4l2_get_subdevdata(subdev);
+	unsigned long flags;
+	unsigned int i;
+
+	spin_lock_irqsave(&csi2_dev->irq_lock, flags);
+	for (i = 0; i < SUN6I_MIPI_CSI2_NUM_ERRORS; i++)
+		if (csi2_dev->errors[i])
+			dev_info(csi2_dev->dev, "%s: %lu\n",
+				 sun6i_mipi_csi2_error_names[i],
+				 csi2_dev->errors[i]);
+	spin_unlock_irqrestore(&csi2_dev->irq_lock, flags);
+
+	return 0;
+}
+
+static const struct v4l2_subdev_core_ops sun6i_mipi_csi2_core_ops = {
+	.log_status	= sun6i_mipi_csi2_log_status,
+};
+
 static const struct v4l2_subdev_ops sun6i_mipi_csi2_subdev_ops = {
+	.core	= &sun6i_mipi_csi2_core_ops,
 	.video	= &sun6i_mipi_csi2_video_ops,
 	.pad	= &sun6i_mipi_csi2_pad_ops,
 };
@@ -663,6 +696,7 @@ sun6i_mipi_csi2_resources_setup(struct sun6i_mipi_csi2_device *csi2_dev,
 {
 	struct device *dev = csi2_dev->dev;
 	void __iomem *io_base;
+	unsigned int i;
 	int ret;
 
 	/* Registers */
@@ -729,11 +763,42 @@ sun6i_mipi_csi2_resources_setup(struct sun6i_mipi_csi2_device *csi2_dev,
 		goto error_clock_rate_exclusive;
 	}
 
+	/* Error interrupt, optional and shared by the combo ports */
+
+	spin_lock_init(&csi2_dev->irq_lock);
+	csi2_dev->irq = -ENXIO;
+	if (csi2_dev->variant->irq_handler) {
+		csi2_dev->irq = platform_get_irq_optional(platform_dev, 0);
+		if (csi2_dev->irq > 0) {
+			ret = devm_request_irq(dev, csi2_dev->irq,
+					       csi2_dev->variant->irq_handler,
+					       IRQF_SHARED, dev_name(dev),
+					       csi2_dev);
+			if (ret) {
+				dev_err_probe(dev, ret, "failed to request IRQ\n");
+				goto error_phy;
+			}
+		} else if (csi2_dev->irq != -ENXIO) {
+			ret = csi2_dev->irq;
+			goto error_phy;
+		}
+
+		/* Error counters for tests, as rkisp1-debug.c */
+		csi2_dev->debugfs_dir = debugfs_create_dir(dev_name(dev), NULL);
+		for (i = 0; i < SUN6I_MIPI_CSI2_NUM_ERRORS; i++)
+			debugfs_create_ulong(sun6i_mipi_csi2_error_names[i], 0444,
+					     csi2_dev->debugfs_dir,
+					     &csi2_dev->errors[i]);
+	}
+
 	/* Runtime PM */
 
 	pm_runtime_enable(dev);
 
 	return 0;
+
+error_phy:
+	phy_exit(csi2_dev->dphy);
 
 error_clock_rate_exclusive:
 	if (csi2_dev->variant->mod_rate)
@@ -745,6 +810,7 @@ error_clock_rate_exclusive:
 static void
 sun6i_mipi_csi2_resources_cleanup(struct sun6i_mipi_csi2_device *csi2_dev)
 {
+	debugfs_remove_recursive(csi2_dev->debugfs_dir);
 	pm_runtime_disable(csi2_dev->dev);
 	phy_exit(csi2_dev->dphy);
 
@@ -800,11 +866,10 @@ static void sun6i_mipi_csi2_remove(struct platform_device *platform_dev)
  * - Port 1 (MCSIB, 0x05811400, PK10..PK19): 4 native lanes -> 4, 5, 6, 7
  * - Port 2 (MCSIC, 0x05811800, PK20..PK25): 2 native lanes -> 8, 9
  */
-static const u8 sun55i_a523_mipi_csi2_lane_map[][4] = {
+static const u8 sun55i_a523_mipi_csi2_lane_map[SUN55I_A523_MIPI_CSI2_PORT_COUNT][4] = {
 	{ 0, 1, 2, 3 },
 	{ 4, 5, 6, 7 },
-	{ 8, 9, 12, 13 },
-	{ 12, 13, 0, 0 },
+	{ 8, 9, 0, 0 },
 };
 
 static int
@@ -832,20 +897,97 @@ sun55i_a523_mipi_csi2_port_id(struct sun6i_mipi_csi2_device *csi2_dev)
 	return offset;
 }
 
+/*
+ * CSI-2 protocol and lane errors. The CSI_CMB interrupt is shared by all
+ * combo ports, so each port only looks at its own pending registers, and
+ * only while it streams: the port registers have no clock otherwise.
+ */
+static irqreturn_t sun55i_a523_mipi_csi2_irq(int irq, void *data)
+{
+	struct sun6i_mipi_csi2_device *csi2_dev = data;
+	struct regmap *regmap = csi2_dev->regmap;
+	u32 pending, lane;
+	unsigned int i;
+
+	spin_lock(&csi2_dev->irq_lock);
+
+	if (!csi2_dev->irq_active) {
+		spin_unlock(&csi2_dev->irq_lock);
+		return IRQ_NONE;
+	}
+
+	regmap_read(regmap, SUN55I_A523_MIPI_CSI2_MIPI_CH0_INT_PD_REG, &pending);
+	regmap_read(regmap, SUN55I_A523_MIPI_CSI2_LANE_ERR_INT_PD_REG, &lane);
+	pending &= SUN55I_A523_MIPI_CSI2_INT_ERRORS;
+	if (!pending && !lane) {
+		spin_unlock(&csi2_dev->irq_lock);
+		return IRQ_NONE;
+	}
+
+	regmap_write(regmap, SUN55I_A523_MIPI_CSI2_MIPI_CH0_INT_PD_REG, pending);
+	regmap_write(regmap, SUN55I_A523_MIPI_CSI2_LANE_ERR_INT_PD_REG, lane);
+
+	/* errors[0..5]: bits 7..12, errors[6]: lane FIFO, errors[7]: no valid */
+	for (i = 0; i < 6; i++)
+		if (pending & BIT(7 + i))
+			csi2_dev->errors[i]++;
+	if (lane & SUN55I_A523_MIPI_CSI2_LANE_FIFO_OVERFLOW)
+		csi2_dev->errors[6]++;
+	if (lane & SUN55I_A523_MIPI_CSI2_LANE_ACT_NO_VLD)
+		csi2_dev->errors[7]++;
+
+	spin_unlock(&csi2_dev->irq_lock);
+
+	dev_dbg_ratelimited(csi2_dev->dev, "CSI-2 errors 0x%08x lanes 0x%08x\n",
+			    pending, lane);
+
+	return IRQ_HANDLED;
+}
+
 static void
 sun55i_a523_mipi_csi2_enable(struct sun6i_mipi_csi2_device *csi2_dev)
 {
-	regmap_update_bits(csi2_dev->regmap,
-			   SUN55I_A523_MIPI_CSI2_PORT_CTL_REG,
+	struct regmap *regmap = csi2_dev->regmap;
+	unsigned long flags;
+
+	regmap_update_bits(regmap, SUN55I_A523_MIPI_CSI2_PORT_CTL_REG,
 			   SUN55I_A523_MIPI_CSI2_PORT_CTL_EN,
 			   SUN55I_A523_MIPI_CSI2_PORT_CTL_EN);
+
+	if (csi2_dev->irq <= 0)
+		return;
+
+	spin_lock_irqsave(&csi2_dev->irq_lock, flags);
+	regmap_write(regmap, SUN55I_A523_MIPI_CSI2_MIPI_CH0_INT_PD_REG,
+		     SUN55I_A523_MIPI_CSI2_INT_ERRORS);
+	regmap_write(regmap, SUN55I_A523_MIPI_CSI2_LANE_ERR_INT_PD_REG,
+		     SUN55I_A523_MIPI_CSI2_LANE_FIFO_OVERFLOW |
+		     SUN55I_A523_MIPI_CSI2_LANE_ACT_NO_VLD);
+	regmap_write(regmap, SUN55I_A523_MIPI_CSI2_MIPI_CH0_INT_EN_REG,
+		     SUN55I_A523_MIPI_CSI2_INT_ERRORS);
+	regmap_write(regmap, SUN55I_A523_MIPI_CSI2_LANE_ERR_INT_EN_REG,
+		     SUN55I_A523_MIPI_CSI2_LANE_FIFO_OVERFLOW |
+		     SUN55I_A523_MIPI_CSI2_LANE_ACT_NO_VLD);
+	csi2_dev->irq_active = true;
+	spin_unlock_irqrestore(&csi2_dev->irq_lock, flags);
 }
 
 static void
 sun55i_a523_mipi_csi2_disable(struct sun6i_mipi_csi2_device *csi2_dev)
 {
-	regmap_update_bits(csi2_dev->regmap,
-			   SUN55I_A523_MIPI_CSI2_PORT_CTL_REG,
+	struct regmap *regmap = csi2_dev->regmap;
+	unsigned long flags;
+
+	if (csi2_dev->irq > 0) {
+		spin_lock_irqsave(&csi2_dev->irq_lock, flags);
+		csi2_dev->irq_active = false;
+		regmap_write(regmap, SUN55I_A523_MIPI_CSI2_MIPI_CH0_INT_EN_REG, 0);
+		regmap_write(regmap, SUN55I_A523_MIPI_CSI2_LANE_ERR_INT_EN_REG, 0);
+		spin_unlock_irqrestore(&csi2_dev->irq_lock, flags);
+		synchronize_irq(csi2_dev->irq);
+	}
+
+	regmap_update_bits(regmap, SUN55I_A523_MIPI_CSI2_PORT_CTL_REG,
 			   SUN55I_A523_MIPI_CSI2_PORT_CTL_EN, 0);
 }
 
@@ -880,7 +1022,7 @@ sun55i_a523_mipi_csi2_configure(struct sun6i_mipi_csi2_device *csi2_dev)
 
 	if (!lanes_count ||
 	    lanes_count > ARRAY_SIZE(sun55i_a523_mipi_csi2_lane_map[0]) ||
-	    (port_id == 3 && lanes_count > 2)) {
+	    (port_id == 2 && lanes_count > 2)) {
 		dev_err(csi2_dev->dev,
 			"invalid lane count %u for A523 MIPI CSI-2 port %d\n",
 			lanes_count, port_id);
@@ -958,6 +1100,7 @@ static const struct sun6i_mipi_csi2_variant sun6i_a31_mipi_csi2_variant = {
 };
 
 static const struct sun6i_mipi_csi2_variant sun55i_a523_mipi_csi2_variant = {
+	.irq_handler		= sun55i_a523_mipi_csi2_irq,
 	.configure		= sun55i_a523_mipi_csi2_configure,
 	.enable			= sun55i_a523_mipi_csi2_enable,
 	.disable		= sun55i_a523_mipi_csi2_disable,
