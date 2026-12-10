@@ -73,6 +73,19 @@
 #define SUN55I_A523_CSI_DMA_INT_RESET \
 	(SUN55I_A523_CSI_DMA_INT_FIFO_OF | SUN55I_A523_CSI_DMA_INT_LI_OF)
 
+/*
+ * Errors that damage the image of the frame being written. FRM_LOST and the
+ * address underflow and overflow concern the buffer address of a frame
+ * that is not written, or of the next one: the vendor driver only
+ * clears them (vin_core.c vin_isr(), addr_no_ready, addr_overflow).
+ */
+#define SUN55I_A523_CSI_DMA_INT_BAD_FRAME \
+	(SUN55I_A523_CSI_DMA_INT_FIFO_OF | SUN55I_A523_CSI_DMA_INT_LI_OF | \
+	 SUN55I_A523_CSI_DMA_INT_PIXEL_MISS | \
+	 SUN55I_A523_CSI_DMA_INT_PIXEL_REDUNDANT | \
+	 SUN55I_A523_CSI_DMA_INT_LINE_MISS | \
+	 SUN55I_A523_CSI_DMA_INT_LINE_REDUNDANT)
+
 #define SUN55I_A523_CSI_DMA_INT_VIDEO \
 	(SUN55I_A523_CSI_DMA_INT_CAPTURE_DONE | \
 	 SUN55I_A523_CSI_DMA_INT_FRAME_DONE | \
@@ -157,16 +170,17 @@ sun55i_a523_csi_interrupt(int irq, void *private)
 
 	/*
 	 * Count the exceptions (A733 user manual 16.1.6.6) and mark the frame
-	 * being captured as bad. A FIFO or line information FIFO overflow
-	 * stops the DMA: restart it, as the vendor driver does
-	 * (__sunxi_bk_reset()).
+	 * being captured as bad when its image is damaged. A FIFO or line
+	 * information FIFO overflow stops the DMA: restart it, as the vendor
+	 * driver does (__sunxi_bk_reset()).
 	 */
 	if (unlikely(status & SUN55I_A523_CSI_DMA_INT_ERRORS)) {
 		for (i = 0; i < SUN55I_A523_CSI_DMA_NUM_ERRORS; i++)
 			if (status & sun55i_a523_csi_dma_errors[i].mask)
 				a523->errors[i]++;
 
-		sun6i_csi_capture_frame_error(csi_dev);
+		if (status & SUN55I_A523_CSI_DMA_INT_BAD_FRAME)
+			sun6i_csi_capture_frame_error(csi_dev);
 
 		if (status & SUN55I_A523_CSI_DMA_INT_RESET) {
 			void __iomem *en = a523->dma_base + ch_off +
