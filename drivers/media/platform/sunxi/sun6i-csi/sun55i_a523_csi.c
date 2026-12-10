@@ -813,6 +813,23 @@ static void sun55i_a523_csi_bridge_enable(struct sun6i_csi_device *csi_dev)
 	value |= SUN55I_A523_CSI_DMA_EN;
 	writel(value, a523->dma_base + a523->dma_ch_off + SUN55I_A523_CSI_DMA_CH0_EN);
 
+	/*
+	 * The first buffer address is written with CAP_EN clear, and every
+	 * stream start raised one BUF_ADDR_UNDERFLOW ("new frame comes but
+	 * buffer address is not ready", A733 user manual 16.1.14.37) beyond
+	 * the frames started without a queued buffer, as if the DMA did not
+	 * take that write as a ready address. Write the address again with
+	 * the channel enabled, before the parser and the sensor start.
+	 */
+	writel(readl(a523->dma_base + a523->dma_ch_off +
+		     SUN55I_A523_CSI_DMA_CH0_F0_BUFA),
+	       a523->dma_base + a523->dma_ch_off + SUN55I_A523_CSI_DMA_CH0_F0_BUFA);
+	if (pixelformat == V4L2_PIX_FMT_NV12)
+		writel(readl(a523->dma_base + a523->dma_ch_off +
+			     SUN55I_A523_CSI_DMA_CH0_F1_BUFA),
+		       a523->dma_base + a523->dma_ch_off +
+		       SUN55I_A523_CSI_DMA_CH0_F1_BUFA);
+
 	/* Enable VIPP in offline bypass mode for ISP NV12 path (RAW10 bypasses ISP/VIPP) */
 	if (a523->vipp_base && pixelformat == V4L2_PIX_FMT_NV12) {
 		writel(SUN55I_A523_VIPP_CLK_GATING_EN | SUN55I_A523_VIPP_CAP_EN |
