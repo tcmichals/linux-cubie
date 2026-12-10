@@ -53,6 +53,8 @@ struct sun60i_isp_meta_node {
 
 struct sun60i_isp_variant {
 	const char *name;
+	unsigned int ahb_stride;
+	bool has_save_load_reg;
 	u32 override_words[4];
 	bool has_override;
 };
@@ -60,6 +62,7 @@ struct sun60i_isp_variant {
 struct sun60i_isp_ch {
 	struct sun60i_isp_dev		*isp;
 	unsigned int			id;
+	void __iomem			*ahb;
 	int				irq;
 	bool				registered;
 

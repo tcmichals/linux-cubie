@@ -25,20 +25,16 @@
 #define ISP_VER_SMALL_MASK		GENMASK(11, 0)
 #define ISP_VER_BIG_MASK		GENMASK(23, 12)
 
-/* AHB Configuration Registers (ch0: +0x0020, ch1: +0x0050, stride 0x30) */
-#define ISP_AHB_STRIDE			0x0030
-#define ISP_AHB_BASE(ch)		(0x0020 + (ch) * ISP_AHB_STRIDE)
-#define ISP_CH_AHB_CFG0(ch)		(ISP_AHB_BASE(ch) + 0x00)
-#define ISP_CH_LOAD_ADDR(ch)		(ISP_AHB_BASE(ch) + 0x04)
-#define ISP_CH_INT_BYPASS(ch)		(ISP_AHB_BASE(ch) + 0x08)
-#define ISP_CH_INT_STATUS(ch)		(ISP_AHB_BASE(ch) + 0x0c)
-#define ISP_CH_INTER_STAT0(ch)		(ISP_AHB_BASE(ch) + 0x10)
-#define ISP_CH_INTER_STAT1(ch)		(ISP_AHB_BASE(ch) + 0x14)
-#define ISP_CH_INTER_STAT2(ch)		(ISP_AHB_BASE(ch) + 0x18)
-#define ISP_CH_SAVE_ADDR(ch)		(ISP_AHB_BASE(ch) + 0x1c)
-#define ISP_CH_SAVE_LOAD_ADDR(ch)	(ISP_AHB_BASE(ch) + 0x20)
+/*
+ * Per-channel AHB register banks, ISP_AHB_BASE + ch * stride. The stride is
+ * 0x30 on A733 and 0x20 on A523/T527, which has no SAVE_LOAD_ADDR register
+ * in the bank (isp600_reg.h, CONFIG_ARCH_SUN55IW3).
+ */
+#define ISP_AHB_BASE			0x0020
+#define ISP_AHB_STRIDE_A733		0x0030
+#define ISP_AHB_STRIDE_A523		0x0020
 
-#define ISP_AHB_CFG0_REG		0x0020
+#define ISP_AHB_CFG0			0x00
 #define ISP_AHB_CAP_EN			BIT(0)
 #define ISP_AHB_PARA_READY		BIT(1)
 #define ISP_AHB_RSC_UPDATE		BIT(8)
@@ -50,16 +46,17 @@
 #define ISP_AHB_MSC_UPDATE		BIT(16)
 #define ISP_AHB_NR_MSC_UPDATE		BIT(18)
 
-#define ISP_LOAD_ADDR_REG		0x0024
-#define ISP_INT_BYPASS_REG		0x0028
-#define ISP_INT_STATUS_REG		0x002c
-
-#define ISP_INTER_STATUS0_REG		0x0030
-#define ISP_INTER_STATUS1_REG		0x0034
-#define ISP_INTER_STATUS2_REG		0x0038
+#define ISP_AHB_LOAD_ADDR		0x04
+#define ISP_AHB_INT_BYPASS		0x08
+#define ISP_AHB_INT_STATUS		0x0c
+#define ISP_AHB_INTER_STAT0		0x10
+#define ISP_AHB_INTER_STAT1		0x14
+#define ISP_AHB_INTER_STAT2		0x18
+#define ISP_AHB_SAVE_ADDR		0x1c
+#define ISP_AHB_SAVE_LOAD_ADDR		0x20
 
 /*
- * ISP_CH_INTER_STAT1: one-hot processing state and the channel the ISP works
+ * ISP_AHB_INTER_STAT1: one-hot processing state and the channel the ISP works
  * on (isp600_reg_cfg.h ISP_STATUS_*, ISP_CUR_ID)
  */
 #define ISP_INTER1_STATUS		GENMASK(15, 0)
@@ -69,8 +66,6 @@
 #define ISP_INTER1_FINISH_END_WAIT	BIT(10)
 #define ISP_INTER1_CUR_ID		GENMASK(17, 16)
 
-#define ISP_SAVE_ADDR_REG		0x003c
-#define ISP_SAVE_LOAD_ADDR_REG		0x0040
 
 /* Interrupt bits for ISP_INT_BYPASS_REG and ISP_INT_STATUS_REG */
 #define ISP_IRQ_FINISH			BIT(0)
@@ -107,11 +102,13 @@
 #define ISP_CFG1_SPEED_MODE		GENMASK(2, 0)
 #define ISP_CFG1_LAST_BLANK_CYCLE	GENMASK(6, 4)
 #define ISP_CFG1_DBG_OUT_SEL		GENMASK(12, 8)
+#define ISP_LOAD_SAVE_LOAD_ADDR_A523	0x0114
 #define ISP_LOAD_INPUT_SIZE		0x0120
 #define ISP_LOAD_VALID_SIZE		0x0124
 #define ISP_LOAD_VALID_START		0x0128
 #define ISP_LOAD_MODULE_BYPASS0		0x0130
 #define ISP_LOAD_MODULE_BYPASS1		0x0134
+#define ISP_LOAD_SOC_CFG		0x0160
 #define ISP_LOAD_VIN_CFG0		0x0170
 #define ISP_LOAD_CH0_EXPAND_CFG0	0x0198
 

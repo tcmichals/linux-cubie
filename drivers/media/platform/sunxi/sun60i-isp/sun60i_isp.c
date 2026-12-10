@@ -49,12 +49,15 @@ MODULE_PARM_DESC(tdm_offline,
 
 static const struct sun60i_isp_variant sun60i_a733_isp_var = {
 	.name = "sun60i-a733-isp",
-	.has_override = false,
+	.ahb_stride = ISP_AHB_STRIDE_A733,
+	.has_save_load_reg = true,
 };
 
 static const struct sun60i_isp_variant sun55i_a523_isp_var = {
 	.name = "sun55i-a523-isp",
+	.ahb_stride = ISP_AHB_STRIDE_A523,
 	.has_override = true,
+	/* isp_default_tbl.h, row at load +0x160 for other SoCs (SUN55IW3) */
 	.override_words = {
 		0x120c1212, 0x002400c0, 0x24120c12, 0x000c00c0,
 	},
@@ -211,13 +214,13 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 		return IRQ_NONE;
 	}
 
-	status = readl(isp->regs + ISP_CH_INT_STATUS(id));
+	status = readl(ch->ahb + ISP_AHB_INT_STATUS);
 	if (!status) {
 		spin_unlock(&isp->lock);
 		return IRQ_NONE;
 	}
 
-	writel(status, isp->regs + ISP_CH_INT_STATUS(id));
+	writel(status, ch->ahb + ISP_AHB_INT_STATUS);
 
 	if (status & ISP_IRQ_PARA_SAVE) {
 		ch->frame_count++;
@@ -253,14 +256,14 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 	}
 
 	if (status & ISP_IRQ_PARA_LOAD) {
-		u32 val = readl(isp->regs + ISP_CH_AHB_CFG0(id));
+		u32 val = readl(ch->ahb + ISP_AHB_CFG0);
 
 		sun60i_isp_stage_next_params(ch);
 		if (ch->params_pending) {
 			int next = ch->active_load_idx ^ 1;
 
 			writel(ch->load_dma[next] >> 2,
-			       isp->regs + ISP_CH_LOAD_ADDR(id));
+			       ch->ahb + ISP_AHB_LOAD_ADDR);
 			ch->active_load_idx = next;
 			ch->params_pending = false;
 			if (ch->gamma_pending) {
@@ -269,16 +272,16 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 			}
 		}
 		val |= ISP_AHB_PARA_READY;
-		writel(val, isp->regs + ISP_CH_AHB_CFG0(id));
+		writel(val, ch->ahb + ISP_AHB_CFG0);
 	}
 
 	if (unlikely(status & ISP_IRQ_ERRORS)) {
 		dev_warn_ratelimited(isp->dev,
 				     "ISP ch%u IRQ error status: 0x%08x (inter0: 0x%08x, inter1: 0x%08x, inter2: 0x%08x)\n",
 				     id, status,
-				     readl(isp->regs + ISP_CH_INTER_STAT0(id)),
-				     readl(isp->regs + ISP_CH_INTER_STAT1(id)),
-				     readl(isp->regs + ISP_CH_INTER_STAT2(id)));
+				     readl(ch->ahb + ISP_AHB_INTER_STAT0),
+				     readl(ch->ahb + ISP_AHB_INTER_STAT1),
+				     readl(ch->ahb + ISP_AHB_INTER_STAT2));
 	}
 
 	spin_unlock(&isp->lock);
@@ -538,10 +541,15 @@ static void sun60i_isp_init_load_buffer(struct sun60i_isp_ch *ch,
 	       ISP_LOAD_DRAM_SIZE - ISP_LOAD_REG_SIZE);
 
 	/* 2. Apply SoC variant table overrides if present */
-	if (isp->variant && isp->variant->has_override) {
-		memcpy(&load[92], isp->variant->override_words,
+	if (isp->variant->has_override)
+		memcpy((u8 *)load + ISP_LOAD_SOC_CFG,
+		       isp->variant->override_words,
 		       sizeof(isp->variant->override_words));
-	}
+
+	/* A523 takes the save-load buffer address from the load buffer */
+	if (!isp->variant->has_save_load_reg)
+		writel(ch->save_load_dma >> 2,
+		       (u8 *)load + ISP_LOAD_SAVE_LOAD_ADDR_A523);
 
 	/* 3. Input Bayer format */
 	val = readl((u8 *)load + ISP_LOAD_GLOBAL_CFG0);
@@ -674,7 +682,7 @@ static void sun60i_isp_wait_idle(struct sun60i_isp_ch *ch)
 	u32 val;
 	int ret;
 
-	ret = readl_poll_timeout(isp->regs + ISP_CH_INTER_STAT1(ch->id), val,
+	ret = readl_poll_timeout(ch->ahb + ISP_AHB_INTER_STAT1, val,
 				 !sun60i_isp_ch_busy(val, ch->id),
 				 500, SUN60I_ISP_STOP_TIMEOUT_US);
 	if (ret)
@@ -719,7 +727,6 @@ static void sun60i_isp_tdm_wait_tx_done(struct sun60i_isp_dev *isp)
 static void sun60i_isp_stream_stop(struct sun60i_isp_ch *ch)
 {
 	struct sun60i_isp_dev *isp = ch->isp;
-	unsigned int id = ch->id;
 	unsigned long flags;
 	bool last;
 
@@ -731,9 +738,9 @@ static void sun60i_isp_stream_stop(struct sun60i_isp_ch *ch)
 	spin_lock_irqsave(&isp->lock, flags);
 	if (ch->tdm_rx_active)
 		sun60i_isp_tdm_rx_stop(ch);
-	writel(0, isp->regs + ISP_CH_AHB_CFG0(id));
-	writel(0, isp->regs + ISP_CH_INT_BYPASS(id));
-	writel(0xffffffff, isp->regs + ISP_CH_INT_STATUS(id));
+	writel(0, ch->ahb + ISP_AHB_CFG0);
+	writel(0, ch->ahb + ISP_AHB_INT_BYPASS);
+	writel(0xffffffff, ch->ahb + ISP_AHB_INT_STATUS);
 	ch->streaming = false;
 	isp->stream_count--;
 	last = isp->stream_count == 0;
@@ -769,7 +776,6 @@ static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
 {
 	struct sun60i_isp_ch *ch = to_sun60i_isp_ch(sd);
 	struct sun60i_isp_dev *isp = ch->isp;
-	unsigned int id = ch->id;
 	unsigned long flags;
 	u32 val;
 	int ret;
@@ -830,14 +836,15 @@ static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
 		}
 
 		/* Configure per-channel base physical addresses (>> 2 shift) */
-		writel(ch->save_dma >> 2, isp->regs + ISP_CH_SAVE_ADDR(id));
-		writel(ch->load_dma[0] >> 2, isp->regs + ISP_CH_LOAD_ADDR(id));
-		writel(ch->save_load_dma >> 2,
-		       isp->regs + ISP_CH_SAVE_LOAD_ADDR(id));
+		writel(ch->save_dma >> 2, ch->ahb + ISP_AHB_SAVE_ADDR);
+		writel(ch->load_dma[0] >> 2, ch->ahb + ISP_AHB_LOAD_ADDR);
+		if (isp->variant->has_save_load_reg)
+			writel(ch->save_load_dma >> 2,
+			       ch->ahb + ISP_AHB_SAVE_LOAD_ADDR);
 
 		/* Clear pending IRQs and unmask operational and error interrupts */
-		writel(0xffffffff, isp->regs + ISP_CH_INT_STATUS(id));
-		writel(ISP_IRQ_ENABLE_MASK, isp->regs + ISP_CH_INT_BYPASS(id));
+		writel(0xffffffff, ch->ahb + ISP_AHB_INT_STATUS);
+		writel(ISP_IRQ_ENABLE_MASK, ch->ahb + ISP_AHB_INT_BYPASS);
 
 		/* Start global TDM200, then this channel's TDM200 RX, then ISP TOP */
 		if (first_stream && use_tdm)
@@ -859,7 +866,7 @@ static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
 
 		/* Arm Gamma LUT and trigger per-channel capture start */
 		val = ISP_AHB_GAMMA_UPDATE | ISP_AHB_PARA_READY | ISP_AHB_CAP_EN;
-		writel(val, isp->regs + ISP_CH_AHB_CFG0(id));
+		writel(val, ch->ahb + ISP_AHB_CFG0);
 
 		ch->streaming = true;
 		ch->frame_count = 0;
@@ -1323,6 +1330,7 @@ static int sun60i_isp_setup_channel(struct platform_device *pdev,
 
 	ch->isp = isp;
 	ch->id = id;
+	ch->ahb = isp->regs + ISP_AHB_BASE + id * isp->variant->ahb_stride;
 	mutex_init(&ch->params.lock);
 	mutex_init(&ch->stats.lock);
 	INIT_LIST_HEAD(&ch->params.buf_list);
