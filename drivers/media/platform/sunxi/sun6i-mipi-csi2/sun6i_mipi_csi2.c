@@ -752,8 +752,8 @@ sun6i_mipi_csi2_resources_setup(struct sun6i_mipi_csi2_device *csi2_dev,
 
 	csi2_dev->dphy = devm_phy_get(dev, "dphy");
 	if (IS_ERR(csi2_dev->dphy)) {
-		dev_err(dev, "failed to get MIPI D-PHY\n");
-		ret = PTR_ERR(csi2_dev->dphy);
+		ret = dev_err_probe(dev, PTR_ERR(csi2_dev->dphy),
+				    "failed to get MIPI D-PHY\n");
 		goto error_clock_rate_exclusive;
 	}
 
