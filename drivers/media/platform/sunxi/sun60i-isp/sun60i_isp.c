@@ -905,14 +905,15 @@ static void sun60i_isp_init_load_image(struct sun60i_isp_ch *ch,
 	load[ISP_LOAD_CH0_EXPAND_CFG0 / 4] = 0x000c00a0;
 
 	/*
-	 * 7. Disable D3D (no reference buffers), enable gamma and the AE, AWB
-	 * and HIST0 statistics the stats buffer carries. The default table
-	 * enables only WB gain (MODULE_BYPASS1 = 0x80).
+	 * 7. Disable D3D (no reference buffers), enable gamma and the AE
+	 * statistics. The default table enables only WB gain
+	 * (MODULE_BYPASS1 = 0x80). AWB and HIST0 stay off until their
+	 * configuration is set up: a statistics block enabled without it can
+	 * stop the ISP after the first frame (seen on the A733 with AFS).
 	 */
 	sun60i_isp_img_update(load, ISP_LOAD_MODULE_BYPASS1,
 			      (u32)~ISP_MOD1_D3D_EN,
-			      ISP_MOD1_GAMMA_EN | ISP_MOD1_AE_EN |
-			      ISP_MOD1_AWB_EN | ISP_MOD1_HIST0_EN);
+			      ISP_MOD1_GAMMA_EN | ISP_MOD1_AE_EN);
 
 	/* 7b. Populate 10-bit packed RGB Gamma LUT (gamma ~2.0 via int_sqrt) */
 	gamma = &load[ISP_LOAD_GAMMA_OFFSET / 4];

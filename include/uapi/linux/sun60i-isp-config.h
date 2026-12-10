@@ -106,10 +106,10 @@ struct sun60i_isp_params_cfg {
  * struct sun60i_isp_stat_buffer - ISP 602 per-frame statistics
  *
  * The ISP writes this buffer itself: the layout is the hardware save area
- * (27136 bytes, vendor isp600_reg_cfg.h ISP_STAT_*_SIZE). Only the AE, AWB
- * and HIST0 blocks are enabled by the driver; the other blocks are not
- * written. The frame the statistics belong to is the vb2 buffer sequence,
- * which is shared with the params buffers and the ISP FRAME_SYNC event.
+ * (27136 bytes, vendor isp600_reg_cfg.h ISP_STAT_*_SIZE). Only the AE
+ * block is enabled by the driver; the other blocks are not written. The
+ * frame the statistics belong to is the vb2 buffer sequence, which is
+ * shared with the params buffers and the ISP FRAME_SYNC event.
  *
  * @regs: save registers
  * @ae: AE statistics (offset 0x0100)
