@@ -1464,6 +1464,9 @@ static void sun60i_isp_debugfs_init(struct sun60i_isp_dev *isp)
 					     dir, &ch->errors[i]);
 		debugfs_create_ulong("tdm_rx_frames", 0444, dir,
 				     &ch->tdm_rx_frames);
+		/* Last frame started, 0xffffffff before the first one */
+		debugfs_create_u32("frame_sequence", 0444, dir,
+				   &ch->frame_sequence);
 	}
 
 	if (!isp->tdm_regs)
