@@ -3,14 +3,18 @@
  * Allwinner A523 MIPI CSI-2 receiver D-PHY
  */
 
-#include <linux/atomic.h>
 #include <linux/bitfield.h>
+#include <linux/cleanup.h>
+#include <linux/clk.h>
+#include <linux/math64.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/phy/phy.h>
 #include <linux/phy/phy-mipi-dphy.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
+#include <linux/time64.h>
 
 #define SUN55I_A523_DPHY_TOP_CTL_REG			0x000
 #define SUN55I_A523_DPHY_TOP_PWDNZ			BIT(0)
@@ -73,14 +77,9 @@
 
 #define SUN55I_A523_DPHY_FIRST_BASE		0x05810100
 #define SUN55I_A523_DPHY_STRIDE			0x100
-#define SUN55I_A523_DPHY_COUNT			4
+#define SUN55I_A523_DPHY_COUNT			3
 
-/*
- * The vendor driver uses 0x28 when neither a sensor-specific settle time nor
- * an explicit settle-time override is supplied. The relationship between
- * this hardware field and the generic MIPI D-PHY timing values is not
- * documented, so retain the vendor fallback for now.
- */
+/* Vendor HS settle default, in cmb_clk cycles */
 #define SUN55I_A523_DPHY_S2P_DLY_DEFAULT	0x28
 
 struct sun55i_a523_mipi_dphy {
@@ -88,66 +87,110 @@ struct sun55i_a523_mipi_dphy {
 	struct regmap *top_regs;
 	struct phy *phy;
 	struct phy_configure_opts_mipi_dphy config;
+	struct clk *cmb_clk;
 	unsigned int id;
 };
 
-static atomic_t sun55i_a523_dphy_top_refcount = ATOMIC_INIT(0);
+/* combo-top is shared by all D-PHY instances */
+static DEFINE_MUTEX(sun55i_a523_dphy_top_lock);
+static unsigned int sun55i_a523_dphy_top_users;
 
 static void
 sun55i_a523_mipi_dphy_top_power_on(struct sun55i_a523_mipi_dphy *dphy)
 {
-	if (atomic_inc_return(&sun55i_a523_dphy_top_refcount) > 1)
+	struct regmap *top = dphy->top_regs;
+
+	guard(mutex)(&sun55i_a523_dphy_top_lock);
+
+	if (sun55i_a523_dphy_top_users++)
 		return;
-        regmap_update_bits(dphy->top_regs, SUN55I_A523_DPHY_TOP_CTL_REG,
-                           SUN55I_A523_DPHY_TOP_VREF_OP9,
-                           FIELD_PREP(SUN55I_A523_DPHY_TOP_VREF_OP9, 0x2));
-        regmap_update_bits(dphy->top_regs, SUN55I_A523_DPHY_TOP_CTL_REG,
-                           SUN55I_A523_DPHY_TOP_VREF_OP2,
-                           FIELD_PREP(SUN55I_A523_DPHY_TOP_VREF_OP2, 0x3));
 
-        regmap_update_bits(dphy->top_regs, SUN55I_A523_DPHY_TOP_TRESCAL_REG,
-                           SUN55I_A523_DPHY_TOP_TRESCAL_AUTO,
-                           SUN55I_A523_DPHY_TOP_TRESCAL_AUTO);
-        regmap_update_bits(dphy->top_regs, SUN55I_A523_DPHY_TOP_TRESCAL_REG,
-                           SUN55I_A523_DPHY_TOP_TRESCAL_SET,
-                           FIELD_PREP(SUN55I_A523_DPHY_TOP_TRESCAL_SET, 0xa));
-        regmap_update_bits(dphy->top_regs, SUN55I_A523_DPHY_TOP_TRESCAL_REG,
-                           SUN55I_A523_DPHY_TOP_TRESCAL_SOFT,
-                           SUN55I_A523_DPHY_TOP_TRESCAL_SOFT);
+	/*
+	 * The vendor driver writes 2 to [11:10] and 3 to [9:8], calling them
+	 * the 0.9 V and 0.2 V references (combo_csi_reg.c); the A733 user
+	 * manual names [11:10] PHY_VREF_0P2 and [9:8] PHY_VREF_0P9. Keep the
+	 * vendor values until a silicon readback settles which one is right.
+	 */
+	regmap_update_bits(top, SUN55I_A523_DPHY_TOP_CTL_REG,
+			   SUN55I_A523_DPHY_TOP_VREF_OP9,
+			   FIELD_PREP(SUN55I_A523_DPHY_TOP_VREF_OP9, 0x2));
+	regmap_update_bits(top, SUN55I_A523_DPHY_TOP_CTL_REG,
+			   SUN55I_A523_DPHY_TOP_VREF_OP2,
+			   FIELD_PREP(SUN55I_A523_DPHY_TOP_VREF_OP2, 0x3));
 
-        regmap_update_bits(dphy->top_regs, SUN55I_A523_DPHY_TOP_CTL_REG,
-                           SUN55I_A523_DPHY_TOP_RSTN,
-                           SUN55I_A523_DPHY_TOP_RSTN);
-        regmap_update_bits(dphy->top_regs, SUN55I_A523_DPHY_TOP_CTL_REG,
-                           SUN55I_A523_DPHY_TOP_PWDNZ,
-                           SUN55I_A523_DPHY_TOP_PWDNZ);
-        regmap_update_bits(dphy->top_regs, SUN55I_A523_DPHY_TOP_CTL_REG,
-                           SUN55I_A523_DPHY_TOP_VREF_EN,
-                           SUN55I_A523_DPHY_TOP_VREF_EN);
-        regmap_update_bits(dphy->top_regs, SUN55I_A523_DPHY_TOP_CTL_REG,
-                           SUN55I_A523_DPHY_TOP_LVLDO_EN,
-                           SUN55I_A523_DPHY_TOP_LVLDO_EN);
+	regmap_update_bits(top, SUN55I_A523_DPHY_TOP_TRESCAL_REG,
+			   SUN55I_A523_DPHY_TOP_TRESCAL_AUTO,
+			   SUN55I_A523_DPHY_TOP_TRESCAL_AUTO);
+	regmap_update_bits(top, SUN55I_A523_DPHY_TOP_TRESCAL_REG,
+			   SUN55I_A523_DPHY_TOP_TRESCAL_SET,
+			   FIELD_PREP(SUN55I_A523_DPHY_TOP_TRESCAL_SET, 0xa));
+	regmap_update_bits(top, SUN55I_A523_DPHY_TOP_TRESCAL_REG,
+			   SUN55I_A523_DPHY_TOP_TRESCAL_SOFT,
+			   SUN55I_A523_DPHY_TOP_TRESCAL_SOFT);
 
-        regmap_update_bits(dphy->top_regs, SUN55I_A523_DPHY_TOP_TRESCAL_REG,
-                           SUN55I_A523_DPHY_TOP_TRESCAL_RESETN, 0);
-        regmap_update_bits(dphy->top_regs, SUN55I_A523_DPHY_TOP_TRESCAL_REG,
-                           SUN55I_A523_DPHY_TOP_TRESCAL_RESETN,
-                           SUN55I_A523_DPHY_TOP_TRESCAL_RESETN);
+	regmap_update_bits(top, SUN55I_A523_DPHY_TOP_CTL_REG,
+			   SUN55I_A523_DPHY_TOP_RSTN,
+			   SUN55I_A523_DPHY_TOP_RSTN);
+	regmap_update_bits(top, SUN55I_A523_DPHY_TOP_CTL_REG,
+			   SUN55I_A523_DPHY_TOP_PWDNZ,
+			   SUN55I_A523_DPHY_TOP_PWDNZ);
+	regmap_update_bits(top, SUN55I_A523_DPHY_TOP_CTL_REG,
+			   SUN55I_A523_DPHY_TOP_VREF_EN,
+			   SUN55I_A523_DPHY_TOP_VREF_EN);
+	regmap_update_bits(top, SUN55I_A523_DPHY_TOP_CTL_REG,
+			   SUN55I_A523_DPHY_TOP_LVLDO_EN,
+			   SUN55I_A523_DPHY_TOP_LVLDO_EN);
+
+	regmap_update_bits(top, SUN55I_A523_DPHY_TOP_TRESCAL_REG,
+			   SUN55I_A523_DPHY_TOP_TRESCAL_RESETN, 0);
+	regmap_update_bits(top, SUN55I_A523_DPHY_TOP_TRESCAL_REG,
+			   SUN55I_A523_DPHY_TOP_TRESCAL_RESETN,
+			   SUN55I_A523_DPHY_TOP_TRESCAL_RESETN);
 }
 
 static void
 sun55i_a523_mipi_dphy_top_power_off(struct sun55i_a523_mipi_dphy *dphy)
 {
-	if (atomic_dec_return(&sun55i_a523_dphy_top_refcount) > 0)
+	struct regmap *top = dphy->top_regs;
+
+	guard(mutex)(&sun55i_a523_dphy_top_lock);
+
+	if (WARN_ON(!sun55i_a523_dphy_top_users) ||
+	    --sun55i_a523_dphy_top_users)
 		return;
-        regmap_update_bits(dphy->top_regs, SUN55I_A523_DPHY_TOP_CTL_REG,
-                           SUN55I_A523_DPHY_TOP_RSTN, 0);
-        regmap_update_bits(dphy->top_regs, SUN55I_A523_DPHY_TOP_CTL_REG,
-                           SUN55I_A523_DPHY_TOP_PWDNZ, 0);
-        regmap_update_bits(dphy->top_regs, SUN55I_A523_DPHY_TOP_CTL_REG,
-                           SUN55I_A523_DPHY_TOP_VREF_EN, 0);
-        regmap_update_bits(dphy->top_regs, SUN55I_A523_DPHY_TOP_CTL_REG,
-                           SUN55I_A523_DPHY_TOP_LVLDO_EN, 0);
+
+	regmap_update_bits(top, SUN55I_A523_DPHY_TOP_CTL_REG,
+			   SUN55I_A523_DPHY_TOP_RSTN, 0);
+	regmap_update_bits(top, SUN55I_A523_DPHY_TOP_CTL_REG,
+			   SUN55I_A523_DPHY_TOP_PWDNZ, 0);
+	regmap_update_bits(top, SUN55I_A523_DPHY_TOP_CTL_REG,
+			   SUN55I_A523_DPHY_TOP_VREF_EN, 0);
+	regmap_update_bits(top, SUN55I_A523_DPHY_TOP_CTL_REG,
+			   SUN55I_A523_DPHY_TOP_LVLDO_EN, 0);
+}
+
+/*
+ * S2P_DLY is the HS settle time in cmb_clk cycles (A733 user manual
+ * PHY_S2P_CTL_REG). With the cmb_clk rate known, aim at the middle of the
+ * D-PHY T_HS-SETTLE window, 85 ns + 6 UI to 145 ns + 10 UI. Without it,
+ * keep the vendor default 0x28 (sunxi_mipi.c, used when neither the sensor
+ * nor sysfs gives a value).
+ */
+static u32 sun55i_a523_mipi_dphy_settle(struct sun55i_a523_mipi_dphy *dphy)
+{
+	unsigned long rate = dphy->cmb_clk ? clk_get_rate(dphy->cmb_clk) : 0;
+	u64 hs_clk_rate = dphy->config.hs_clk_rate;
+	u64 ui_ps, settle_ps, cycles;
+
+	if (!rate || !hs_clk_rate)
+		return SUN55I_A523_DPHY_S2P_DLY_DEFAULT;
+
+	ui_ps = div64_u64(PSEC_PER_SEC, hs_clk_rate);
+	settle_ps = 115000 + 8 * ui_ps;
+	cycles = div64_u64(settle_ps * rate + PSEC_PER_SEC - 1, PSEC_PER_SEC);
+
+	return clamp_t(u64, cycles, 1,
+		       FIELD_MAX(SUN55I_A523_DPHY_S2P_CTL_DLY));
 }
 
 static int sun55i_a523_mipi_dphy_configure(struct phy *phy,
@@ -163,9 +206,9 @@ static int sun55i_a523_mipi_dphy_configure(struct phy *phy,
 
 	/*
 	 * A733 MCSIA/MCSIB combo PHYs support up to 4 data lanes natively
-	 * (LANEDT_EN[7:4] and LPDT_EN[11:8]).
+	 * (LANEDT_EN[7:4] and LPDT_EN[11:8]), MCSIC (PHY 2) has 2.
 	 */
-	if (!config->lanes || config->lanes > 4)
+	if (!config->lanes || config->lanes > (dphy->id == 2 ? 2 : 4))
 		return -EINVAL;
 
 	dphy->config = *config;
@@ -223,7 +266,7 @@ static int sun55i_a523_mipi_dphy_power_on(struct phy *phy)
 			   SUN55I_A523_DPHY_S2P_CTL_DLY,
 			   FIELD_PREP(SUN55I_A523_DPHY_S2P_CTL_WIDTH, 3) |
 			   FIELD_PREP(SUN55I_A523_DPHY_S2P_CTL_DLY,
-				      SUN55I_A523_DPHY_S2P_DLY_DEFAULT));
+				      sun55i_a523_mipi_dphy_settle(dphy)));
 
 	regmap_update_bits(dphy->regs, SUN55I_A523_DPHY_MIPIRX_CTL_REG,
 			   SUN55I_A523_DPHY_MIPIRX_SYNC_MODE |
@@ -345,6 +388,12 @@ static int sun55i_a523_mipi_dphy_probe(struct platform_device *pdev)
 		&pdev->dev, base, &sun55i_a523_mipi_dphy_top_regmap_config);
 	if (IS_ERR(dphy->top_regs))
 		return PTR_ERR(dphy->top_regs);
+
+	/* Optional: the clock S2P_DLY counts in, for the settle time */
+	dphy->cmb_clk = devm_clk_get_optional(&pdev->dev, "cmb");
+	if (IS_ERR(dphy->cmb_clk))
+		return dev_err_probe(&pdev->dev, PTR_ERR(dphy->cmb_clk),
+				     "failed to get cmb clock\n");
 
 	dphy->phy = devm_phy_create(&pdev->dev, NULL,
 				    &sun55i_a523_mipi_dphy_ops);
