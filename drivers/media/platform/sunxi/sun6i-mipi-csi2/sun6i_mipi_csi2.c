@@ -337,6 +337,10 @@ static int sun6i_mipi_csi2_init_state(struct v4l2_subdev *subdev,
 
 	sun6i_mipi_csi2_mbus_format_prepare(mbus_format);
 
+	/* The source pad carries the sink format: give it the same default */
+	*v4l2_subdev_state_get_format(state, SUN6I_MIPI_CSI2_PAD_SOURCE) =
+		*mbus_format;
+
 	mutex_unlock(lock);
 
 	return 0;
