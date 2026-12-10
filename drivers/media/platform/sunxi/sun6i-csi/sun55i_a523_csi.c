@@ -4,11 +4,13 @@
  */
 
 #include <linux/atomic.h>
+#include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/reset.h>
+#include <linux/spinlock.h>
 
 #include <media/videobuf2-dma-contig.h>
 
@@ -31,8 +33,8 @@
 #define SUN55I_A523_CSI_CCU_ISP_CLK_EN		0x008
 #define SUN55I_A523_CSI_CCU_MISP0_CLK_EN	BIT(0)
 #define SUN55I_A523_CSI_CCU_MISP0_BRIDGE_CLK_EN	BIT(4)
-#define SUN55I_A523_CSI_CCU_MISP0_F2S0_BRIDGE_CH_CLK_EN BIT(12)
-#define SUN55I_A523_CSI_CCU_MISP0_S2F0_BRIDGE_CH_CLK_EN BIT(16)
+#define SUN55I_A523_CSI_CCU_MISP0_F2S0_BRIDGE_CH_CLK_EN(n)	BIT(12 + (n))
+#define SUN55I_A523_CSI_CCU_MISP0_S2F0_BRIDGE_CH_CLK_EN(n)	BIT(16 + (n))
 #define SUN55I_A523_CSI_CCU_MISP_BRIDGE_GATING_DISABLE	BIT(20)
 
 #define SUN55I_A523_CSI_CCU_POST0_CLK_EN	0x00c
@@ -62,6 +64,7 @@ struct sun55i_a523_csi {
 	unsigned int		dma_id;
 	unsigned int		vipp_ch;
 	unsigned int		dma_ch_off;
+	bool			use_isp;
 
 	struct clk		*clock_bus;
 	struct clk		*clock_top;
@@ -220,7 +223,6 @@ sun55i_a523_csi_resources_cleanup(struct sun6i_csi_device *csi_dev)
 }
 
 static atomic_t sun55i_a523_csi_ccu_refcount = ATOMIC_INIT(0);
-static atomic_t sun55i_a523_csi_top_refcount = ATOMIC_INIT(0);
 
 static int
 sun55i_a523_csi_runtime_resume(struct sun6i_csi_device *csi_dev)
@@ -270,11 +272,10 @@ sun55i_a523_csi_runtime_resume(struct sun6i_csi_device *csi_dev)
 	writel(value, a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
 	readl(a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
 
+	/* The bridge channel clocks are enabled per ISP input at stream on */
 	value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_ISP_CLK_EN);
 	value |= SUN55I_A523_CSI_CCU_MISP0_CLK_EN |
-		 SUN55I_A523_CSI_CCU_MISP0_BRIDGE_CLK_EN |
-		 SUN55I_A523_CSI_CCU_MISP0_F2S0_BRIDGE_CH_CLK_EN |
-		 SUN55I_A523_CSI_CCU_MISP0_S2F0_BRIDGE_CH_CLK_EN;
+		 SUN55I_A523_CSI_CCU_MISP0_BRIDGE_CLK_EN;
 	value &= ~SUN55I_A523_CSI_CCU_MISP_BRIDGE_GATING_DISABLE;
 	writel(value, a523->ccu_base + SUN55I_A523_CSI_CCU_ISP_CLK_EN);
 
@@ -355,9 +356,7 @@ sun55i_a523_csi_runtime_suspend(struct sun6i_csi_device *csi_dev)
 
 		value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_ISP_CLK_EN);
 		value &= ~(SUN55I_A523_CSI_CCU_MISP0_CLK_EN |
-			   SUN55I_A523_CSI_CCU_MISP0_BRIDGE_CLK_EN |
-			   SUN55I_A523_CSI_CCU_MISP0_F2S0_BRIDGE_CH_CLK_EN |
-			   SUN55I_A523_CSI_CCU_MISP0_S2F0_BRIDGE_CH_CLK_EN);
+			   SUN55I_A523_CSI_CCU_MISP0_BRIDGE_CLK_EN);
 		writel(value, a523->ccu_base + SUN55I_A523_CSI_CCU_ISP_CLK_EN);
 
 		value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
@@ -483,11 +482,23 @@ sun55i_a523_csi_buffer_configure(struct sun6i_csi_device *csi_dev,
 #define SUN55I_A523_CSI_TOP_EN_REG		0x000
 #define SUN55I_A523_CSI_TOP_EN			BIT(0)
 #define SUN55I_A523_CSI_TOP_ISP_BRIDGE_EN	BIT(3)
-#define SUN55I_A523_CSI_TOP_ISP_F2S0_BRIDGE_EN	BIT(12)
-#define SUN55I_A523_CSI_TOP_ISP_S0F2_BRIDGE_EN	BIT(16)
+#define SUN55I_A523_CSI_TOP_ISP_F2S0_BRIDGE_EN(n)	BIT(12 + (n))
+#define SUN55I_A523_CSI_TOP_ISP_S2F0_BRIDGE_EN(n)	BIT(16 + (n))
 #define SUN55I_A523_CSI_TOP_ISP0_IN0		0x030
 #define SUN55I_A523_CSI_TOP_VIPP0_IN		0x0a0
 #define SUN55I_A523_CSI_TOP_MBUS_REQ_MAX	0x0f0
+#define SUN55I_A523_CSI_TOP_MISP_MEM_REQ_MAX	GENMASK(20, 16)
+#define SUN55I_A523_CSI_TOP_MCSI_MEM_1_REQ_MAX	GENMASK(12, 8)
+#define SUN55I_A523_CSI_TOP_MCSI_MEM_REQ_MAX	GENMASK(4, 0)
+#define SUN55I_A523_CSI_TOP_MBUS_REQ_MASK \
+	(SUN55I_A523_CSI_TOP_MISP_MEM_REQ_MAX | \
+	 SUN55I_A523_CSI_TOP_MCSI_MEM_1_REQ_MAX | \
+	 SUN55I_A523_CSI_TOP_MCSI_MEM_REQ_MAX)
+/* 16 outstanding requests for each (N + 1) */
+#define SUN55I_A523_CSI_TOP_MBUS_REQ_VAL \
+	(FIELD_PREP(SUN55I_A523_CSI_TOP_MISP_MEM_REQ_MAX, 0xf) | \
+	 FIELD_PREP(SUN55I_A523_CSI_TOP_MCSI_MEM_1_REQ_MAX, 0xf) | \
+	 FIELD_PREP(SUN55I_A523_CSI_TOP_MCSI_MEM_REQ_MAX, 0xf))
 
 #define SUN55I_A523_CSI_PRS_EN			0x000
 #define SUN55I_A523_CSI_PRS_MCSI_IF_CFG	0x008
@@ -577,48 +588,86 @@ sun55i_a523_csi_bridge_configure(struct sun6i_csi_device *csi_dev,
 	       a523->parser_base + SUN55I_A523_CSI_PRS_CH0_VSIZE);
 }
 
-static bool sync_isp_clk = true;
-module_param(sync_isp_clk, bool, 0644);
-MODULE_PARM_DESC(sync_isp_clk,
-		 "Bypass CSIC async bridge and run parser/post on CLK_ISP when NV12 ISP is active (default: true)");
+/*
+ * CSIC top and CCU registers shared by both CSI instances: TOP_EN, the async
+ * bridge channel bits and MBUS_REQ_MAX.
+ */
+static DEFINE_SPINLOCK(sun55i_a523_csi_top_lock);
+static unsigned int sun55i_a523_csi_top_users;
+static unsigned int sun55i_a523_csi_isp_users;
+
+static void sun55i_a523_csi_update_bits(void __iomem *reg, u32 mask, u32 val)
+{
+	writel((readl(reg) & ~mask) | val, reg);
+}
+
+/*
+ * The parser and post stages always run on CLK_CSI, with the async bridge
+ * between them and the ISP, which runs on CLK_ISP (A733 user manual
+ * 16.1.6.1: bypassing the bridge requires CLK_ISP equal to the parser and
+ * post clock; the vendor driver never bypasses it on this SoC). CLK_ISP has
+ * its own rate, set in the device tree. The bridge channel from the parser
+ * to the ISP is the ISP input (TDM RX) of this CSI, dma_id; the ISP output
+ * to the post stage is channel 0, which both VIPPs read (vin.c
+ * vin_bridge_ch_en()).
+ */
+static void sun55i_a523_csi_bridge_ch_enable(struct sun55i_a523_csi *a523,
+					     bool enable)
+{
+	u32 f2s0 = SUN55I_A523_CSI_TOP_ISP_F2S0_BRIDGE_EN(a523->dma_id);
+	u32 s2f0 = SUN55I_A523_CSI_TOP_ISP_S2F0_BRIDGE_EN(0);
+	u32 ccu_f2s0 = SUN55I_A523_CSI_CCU_MISP0_F2S0_BRIDGE_CH_CLK_EN(a523->dma_id);
+	u32 ccu_s2f0 = SUN55I_A523_CSI_CCU_MISP0_S2F0_BRIDGE_CH_CLK_EN(0);
+	void __iomem *top = a523->top_base + SUN55I_A523_CSI_TOP_EN_REG;
+	void __iomem *ccu = a523->ccu_base + SUN55I_A523_CSI_CCU_ISP_CLK_EN;
+
+	if (enable) {
+		sun55i_a523_csi_update_bits(ccu, 0, ccu_f2s0 | ccu_s2f0);
+		sun55i_a523_csi_update_bits(top, 0, f2s0 | s2f0);
+		sun55i_a523_csi_isp_users++;
+		return;
+	}
+
+	if (--sun55i_a523_csi_isp_users == 0) {
+		f2s0 |= s2f0;
+		ccu_f2s0 |= ccu_s2f0;
+	}
+	sun55i_a523_csi_update_bits(top, f2s0, 0);
+	sun55i_a523_csi_update_bits(ccu, ccu_f2s0, 0);
+}
 
 static void sun55i_a523_csi_bridge_enable(struct sun6i_csi_device *csi_dev)
 {
 	struct sun55i_a523_csi *a523 = csi_dev->priv;
+	unsigned long flags;
 	u32 pixelformat;
 	u32 value;
-	bool use_sync_isp;
 
 	sun6i_csi_capture_format(csi_dev, &pixelformat, NULL);
-	use_sync_isp = sync_isp_clk && pixelformat == V4L2_PIX_FMT_NV12;
+	a523->use_isp = pixelformat == V4L2_PIX_FMT_NV12;
+
+	spin_lock_irqsave(&sun55i_a523_csi_top_lock, flags);
 
 	/*
-	 * Enable CSI TOP module, optional async bridge, and max MBUS requests.
-	 * Per A733 User Manual §16.1.6.1: when CLK_ISP == CLK_CSI (both 600 MHz),
-	 * bypass the async bridge (ISP_BRIDGE_EN = 0) and clock parser/post from
-	 * CLK_ISP (MCSI_CLK_MODE = 0, MCSI_POST_CLK_MODE = 0). Only switch
-	 * CCU_MODE on the 0 -> 1 transition while the CSI bus is idle.
+	 * CSI TOP with the async bridge (bit 20 = 0: per-channel bridge bits
+	 * take effect), and the MCSI_MEM, MCSI_MEM_1 and MISP_MEM request
+	 * limits, read-modify-write as the vendor does (top_reg.c): the
+	 * MISP_MEM_LNUM limit keeps its default.
 	 */
-	if (atomic_inc_return(&sun55i_a523_csi_top_refcount) == 1) {
-		if (use_sync_isp) {
-			value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
-			value &= ~(SUN55I_A523_CSI_CCU_MCSI_CLK_MODE |
-				   SUN55I_A523_CSI_CCU_MCSI_POST_CLK_MODE);
-			value |= SUN55I_A523_CSI_CCU_CLK_GATING_DISABLE;
-			writel(value, a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
-			readl(a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
-
-			writel(SUN55I_A523_CSI_TOP_EN,
-			       a523->top_base + SUN55I_A523_CSI_TOP_EN_REG);
-		} else {
-			writel(SUN55I_A523_CSI_TOP_EN |
-			       SUN55I_A523_CSI_TOP_ISP_BRIDGE_EN |
-			       SUN55I_A523_CSI_TOP_ISP_F2S0_BRIDGE_EN |
-			       SUN55I_A523_CSI_TOP_ISP_S0F2_BRIDGE_EN,
-			       a523->top_base + SUN55I_A523_CSI_TOP_EN_REG);
-		}
-		writel(0x000f0f0f, a523->top_base + SUN55I_A523_CSI_TOP_MBUS_REQ_MAX);
+	if (sun55i_a523_csi_top_users++ == 0) {
+		writel(SUN55I_A523_CSI_TOP_EN |
+		       SUN55I_A523_CSI_TOP_ISP_BRIDGE_EN,
+		       a523->top_base + SUN55I_A523_CSI_TOP_EN_REG);
+		sun55i_a523_csi_update_bits(a523->top_base +
+					    SUN55I_A523_CSI_TOP_MBUS_REQ_MAX,
+					    SUN55I_A523_CSI_TOP_MBUS_REQ_MASK,
+					    SUN55I_A523_CSI_TOP_MBUS_REQ_VAL);
 	}
+
+	if (a523->use_isp)
+		sun55i_a523_csi_bridge_ch_enable(a523, true);
+
+	spin_unlock_irqrestore(&sun55i_a523_csi_top_lock, flags);
 
 	value = readl(a523->dma_base + SUN55I_A523_CSI_DMA_TOP_EN);
 	value |= SUN55I_A523_CSI_DMA_EN;
@@ -654,6 +703,7 @@ static void sun55i_a523_csi_bridge_enable(struct sun6i_csi_device *csi_dev)
 static void sun55i_a523_csi_bridge_disable(struct sun6i_csi_device *csi_dev)
 {
 	struct sun55i_a523_csi *a523 = csi_dev->priv;
+	unsigned long flags;
 	u32 value;
 
 	value = readl(a523->dma_base + a523->dma_ch_off + SUN55I_A523_CSI_DMA_CH0_EN);
@@ -674,17 +724,12 @@ static void sun55i_a523_csi_bridge_disable(struct sun6i_csi_device *csi_dev)
 	writel(0, a523->parser_base + SUN55I_A523_CSI_PRS_CAP);
 	writel(0, a523->parser_base + SUN55I_A523_CSI_PRS_EN);
 
-	if (atomic_dec_return(&sun55i_a523_csi_top_refcount) == 0) {
+	spin_lock_irqsave(&sun55i_a523_csi_top_lock, flags);
+	if (a523->use_isp)
+		sun55i_a523_csi_bridge_ch_enable(a523, false);
+	if (--sun55i_a523_csi_top_users == 0)
 		writel(0, a523->top_base + SUN55I_A523_CSI_TOP_EN_REG);
-
-		/* Restore parser/post to CLK_CSI before ISP gates CLK_ISP */
-		value = readl(a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
-		value |= SUN55I_A523_CSI_CCU_CLK_GATING_DISABLE |
-			 SUN55I_A523_CSI_CCU_MCSI_CLK_MODE |
-			 SUN55I_A523_CSI_CCU_MCSI_POST_CLK_MODE;
-		writel(value, a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
-		readl(a523->ccu_base + SUN55I_A523_CSI_CCU_MODE);
-	}
+	spin_unlock_irqrestore(&sun55i_a523_csi_top_lock, flags);
 }
 
 static const struct sun6i_csi_hw_ops sun55i_a523_csi_hw_ops = {
