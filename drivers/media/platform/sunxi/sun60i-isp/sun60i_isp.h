@@ -141,6 +141,12 @@ struct sun60i_isp_ch {
 	struct sun60i_isp_meta_node	params;
 	struct sun60i_isp_meta_node	stats;
 
+	/* Stats buffers owned by the ISP, under isp->lock */
+	struct sun60i_isp_meta_buf	*stats_cur;
+	struct sun60i_isp_meta_buf	*stats_next;
+	u64				stats_saves;
+	wait_queue_head_t		stats_wq;
+
 	/* Per-channel TDM200 RX coherent DMA buffers */
 	void				*tdm_buf[TDM_OFFLINE_BUF_NUM];
 	dma_addr_t			tdm_dma[TDM_OFFLINE_BUF_NUM];

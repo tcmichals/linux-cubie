@@ -31,6 +31,7 @@
 #include <media/v4l2-fwnode.h>
 #include <media/v4l2-ioctl.h>
 #include <media/v4l2-subdev.h>
+#include <media/videobuf2-dma-contig.h>
 #include <media/videobuf2-vmalloc.h>
 
 #include "sun60i_isp.h"
@@ -38,6 +39,15 @@
 #include "sun60i_isp_tbl.h"
 
 #define SUN60I_ISP_NAME "sun60i-isp"
+
+/* The stats buffer is the hardware save area */
+static_assert(sizeof(struct sun60i_isp_stat_buffer) == ISP_SAVE_DRAM_SIZE);
+static_assert(offsetof(struct sun60i_isp_stat_buffer, ae) ==
+	      ISP_SAVE_STAT_AE_OFS);
+static_assert(offsetof(struct sun60i_isp_stat_buffer, awb) ==
+	      ISP_SAVE_STAT_AWB_OFS);
+static_assert(offsetof(struct sun60i_isp_stat_buffer, hist0) ==
+	      ISP_SAVE_STAT_HIST0_OFS);
 
 /* Longest wait at stream stop for the ISP or TDM to finish a frame */
 #define SUN60I_ISP_STOP_TIMEOUT_US	100000
@@ -350,6 +360,89 @@ static void sun60i_isp_frame_start(struct sun60i_isp_ch *ch)
 	v4l2_event_queue(ch->subdev.devnode, &event);
 }
 
+/*
+ * Statistics are written by the ISP straight into the vb2 buffers, as in
+ * c3_isp_stats_isr(), with the three-stage rotation of the vendor driver
+ * (vin_h3a.c, ISP 600): SAVE_ADDR written at the PARA_LOAD of frame N is
+ * taken at the start of frame N + 1, and the statistics of that frame are
+ * complete at its PARA_SAVE. ch->stats_next is the buffer programmed at
+ * the last PARA_LOAD, ch->stats_cur the buffer the ISP writes. When no
+ * buffer is queued, the scratch save buffer is programmed, so that the ISP
+ * never writes a buffer that was returned to userspace.
+ */
+
+/* Must be called with isp->lock held */
+static void sun60i_isp_stats_load(struct sun60i_isp_ch *ch)
+{
+	struct sun60i_isp_meta_buf *buf = NULL;
+	dma_addr_t addr = ch->save_dma;
+
+	/* PARA_SAVE missed: keep the programmed buffer, as the vendor does */
+	if (ch->stats_next)
+		return;
+
+	if (ch->stats.streaming) {
+		buf = list_first_entry_or_null(&ch->stats.buf_list,
+					       struct sun60i_isp_meta_buf, list);
+		if (buf) {
+			list_del(&buf->list);
+			addr = vb2_dma_contig_plane_dma_addr(&buf->vb.vb2_buf, 0);
+		}
+	}
+
+	ch->stats_next = buf;
+	writel(addr >> 2, ch->ahb + ISP_AHB_SAVE_ADDR);
+}
+
+/* Must be called with isp->lock held */
+static void sun60i_isp_stats_save(struct sun60i_isp_ch *ch)
+{
+	struct sun60i_isp_meta_buf *buf = ch->stats_cur;
+
+	if (buf) {
+		buf->vb.sequence = ch->frame_sequence;
+		buf->vb.vb2_buf.timestamp = ktime_get_ns();
+		vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
+	}
+
+	ch->stats_cur = ch->stats_next;
+	ch->stats_next = NULL;
+	ch->stats_saves++;
+	wake_up(&ch->stats_wq);
+}
+
+/*
+ * Take back the stats buffers the ISP owns once it no longer writes them:
+ * to the head of the queue while the stats queue streams, otherwise they
+ * are returned with an error.
+ */
+static void sun60i_isp_stats_reclaim(struct sun60i_isp_ch *ch)
+{
+	struct sun60i_isp_meta_buf *bufs[2];
+	unsigned long flags;
+	unsigned int i;
+
+	spin_lock_irqsave(&ch->isp->lock, flags);
+	bufs[0] = ch->stats_cur;
+	bufs[1] = ch->stats_next;
+	ch->stats_cur = NULL;
+	ch->stats_next = NULL;
+	if (ch->stats.streaming) {
+		for (i = 0; i < ARRAY_SIZE(bufs); i++) {
+			if (!bufs[i])
+				continue;
+			list_add(&bufs[i]->list, &ch->stats.buf_list);
+			bufs[i] = NULL;
+		}
+	}
+	spin_unlock_irqrestore(&ch->isp->lock, flags);
+
+	for (i = 0; i < ARRAY_SIZE(bufs); i++)
+		if (bufs[i])
+			vb2_buffer_done(&bufs[i]->vb.vb2_buf,
+					VB2_BUF_STATE_ERROR);
+}
+
 static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 {
 	struct sun60i_isp_ch *ch = dev_id;
@@ -382,37 +475,8 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 	 * save buffer. It is handled before PARA_LOAD, which starts the next
 	 * frame when both are pending.
 	 */
-	if (status & ISP_IRQ_PARA_SAVE) {
-
-		if (!list_empty(&ch->stats.buf_list)) {
-			struct sun60i_isp_meta_buf *sbuf;
-			struct sun60i_isp_stat_buffer *dst;
-
-			sbuf = list_first_entry(&ch->stats.buf_list,
-						struct sun60i_isp_meta_buf, list);
-			list_del(&sbuf->list);
-
-			dst = vb2_plane_vaddr(&sbuf->vb.vb2_buf, 0);
-			if (dst) {
-				dst->version = SUN60I_ISP_STAT_API_V1;
-				dst->frame_id = ch->frame_sequence;
-				memcpy(dst->ae,
-				       (u8 *)ch->save_buf + ISP_SAVE_STAT_AE_OFS,
-				       SUN60I_ISP_STAT_AE_SIZE);
-				memcpy(dst->awb,
-				       (u8 *)ch->save_buf + ISP_SAVE_STAT_AWB_OFS,
-				       SUN60I_ISP_STAT_AWB_SIZE);
-				memcpy(dst->hist0,
-				       (u8 *)ch->save_buf + ISP_SAVE_STAT_HIST0_OFS,
-				       SUN60I_ISP_STAT_HIST0_SIZE);
-				vb2_set_plane_payload(&sbuf->vb.vb2_buf, 0,
-						      sizeof(*dst));
-			}
-			sbuf->vb.sequence = ch->frame_sequence;
-			sbuf->vb.vb2_buf.timestamp = ktime_get_ns();
-			vb2_buffer_done(&sbuf->vb.vb2_buf, VB2_BUF_STATE_DONE);
-		}
-	}
+	if (status & ISP_IRQ_PARA_SAVE)
+		sun60i_isp_stats_save(ch);
 
 	/*
 	 * PARA_LOAD: the ISP has loaded the parameters of a new frame and
@@ -425,6 +489,7 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 		u32 val = readl(ch->ahb + ISP_AHB_CFG0);
 
 		sun60i_isp_frame_start(ch);
+		sun60i_isp_stats_load(ch);
 
 		/*
 		 * The ISP has loaded the active buffer for this frame, so the
@@ -944,6 +1009,10 @@ static void sun60i_isp_stream_stop(struct sun60i_isp_ch *ch)
 	cancel_work_sync(&ch->params_work);
 	sun60i_isp_params_drop_ready(ch);
 
+	/* The channel is idle: the ISP writes no stats buffer any more */
+	sun60i_isp_stats_reclaim(ch);
+	wake_up(&ch->stats_wq);
+
 	sun60i_isp_tdm_free_ch_bufs(ch);
 }
 
@@ -1014,6 +1083,8 @@ static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
 
 		spin_lock_irqsave(&isp->lock, flags);
 
+		ch->stats_cur = NULL;
+		ch->stats_next = NULL;
 		ch->active_load_idx = 0;
 		ch->retire_load_idx = -1;
 		ch->ready_load_idx = -1;
@@ -1308,10 +1379,19 @@ static int sun60i_isp_meta_queue_setup(struct vb2_queue *q,
 
 static int sun60i_isp_stats_buf_prepare(struct vb2_buffer *vb)
 {
+	struct sun60i_isp_ch *ch = vb2_get_drv_priv(vb->vb2_queue);
 	unsigned int size = sizeof(struct sun60i_isp_stat_buffer);
+	dma_addr_t addr = vb2_dma_contig_plane_dma_addr(vb, 0);
 
 	if (vb2_plane_size(vb, 0) < size)
 		return -EINVAL;
+
+	/* SAVE_ADDR holds a word address of 32 bits */
+	if (!IS_ALIGNED(addr, 4) || (u64)addr + size > BIT_ULL(34)) {
+		dev_dbg(ch->isp->dev, "stats buffer at %pad not usable\n",
+			&addr);
+		return -EINVAL;
+	}
 
 	vb2_set_plane_payload(vb, 0, size);
 
@@ -1348,10 +1428,53 @@ static void sun60i_isp_meta_return_all(struct sun60i_isp_ch *ch,
 	}
 }
 
+static int sun60i_isp_stats_start_streaming(struct vb2_queue *q,
+					    unsigned int count)
+{
+	struct sun60i_isp_ch *ch = vb2_get_drv_priv(q);
+	unsigned long flags;
+
+	spin_lock_irqsave(&ch->isp->lock, flags);
+	ch->stats.streaming = true;
+	spin_unlock_irqrestore(&ch->isp->lock, flags);
+
+	return 0;
+}
+
 static void sun60i_isp_stats_stop_streaming(struct vb2_queue *q)
 {
 	struct sun60i_isp_ch *ch = vb2_get_drv_priv(q);
+	struct sun60i_isp_meta_buf *next;
+	unsigned long flags;
+	bool streaming;
+	u64 saves;
 
+	/*
+	 * While the ISP runs, point SAVE_ADDR at the scratch buffer and let two
+	 * frames end, so that the ISP no longer writes the buffers it owns.
+	 * The buffer programmed last is detached at once: SAVE_ADDR no longer
+	 * points at it, so it must not complete with data.
+	 */
+	spin_lock_irqsave(&ch->isp->lock, flags);
+	ch->stats.streaming = false;
+	streaming = ch->streaming;
+	if (streaming)
+		writel(ch->save_dma >> 2, ch->ahb + ISP_AHB_SAVE_ADDR);
+	next = ch->stats_next;
+	ch->stats_next = NULL;
+	saves = ch->stats_saves;
+	spin_unlock_irqrestore(&ch->isp->lock, flags);
+
+	if (streaming &&
+	    !wait_event_timeout(ch->stats_wq,
+				READ_ONCE(ch->stats_saves) - saves >= 2 ||
+				!READ_ONCE(ch->streaming),
+				usecs_to_jiffies(2 * SUN60I_ISP_STOP_TIMEOUT_US)))
+		dev_warn(ch->isp->dev, "ch%u: stats stop timeout\n", ch->id);
+
+	if (next)
+		vb2_buffer_done(&next->vb.vb2_buf, VB2_BUF_STATE_ERROR);
+	sun60i_isp_stats_reclaim(ch);
 	sun60i_isp_meta_return_all(ch, &ch->stats.buf_list);
 }
 
@@ -1481,6 +1604,7 @@ static const struct vb2_ops sun60i_isp_stats_vb2_ops = {
 	.queue_setup = sun60i_isp_meta_queue_setup,
 	.buf_prepare = sun60i_isp_stats_buf_prepare,
 	.buf_queue = sun60i_isp_stats_buf_queue,
+	.start_streaming = sun60i_isp_stats_start_streaming,
 	.stop_streaming = sun60i_isp_stats_stop_streaming,
 };
 
@@ -1498,7 +1622,13 @@ static int sun60i_isp_register_meta_node(struct sun60i_isp_ch *ch,
 	q->drv_priv = ch;
 	q->ops = is_params ? &sun60i_isp_params_vb2_ops :
 			     &sun60i_isp_stats_vb2_ops;
-	q->mem_ops = &vb2_vmalloc_memops;
+	if (is_params) {
+		q->mem_ops = &vb2_vmalloc_memops;
+	} else {
+		/* The ISP writes the statistics into the buffer itself */
+		q->mem_ops = &vb2_dma_contig_memops;
+		q->dev = ch->isp->dev;
+	}
 	q->buf_struct_size = sizeof(struct sun60i_isp_meta_buf);
 	q->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
 	q->lock = &node->lock;
@@ -1646,6 +1776,7 @@ static int sun60i_isp_setup_channel(struct platform_device *pdev,
 	INIT_LIST_HEAD(&ch->params.buf_list);
 	INIT_LIST_HEAD(&ch->stats.buf_list);
 	INIT_WORK(&ch->params_work, sun60i_isp_params_work);
+	init_waitqueue_head(&ch->stats_wq);
 
 	if (id == 0) {
 		fwnode = dev_fwnode(dev);

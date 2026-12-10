@@ -11,7 +11,6 @@
 #include <linux/types.h>
 
 #define SUN60I_ISP_PARAM_API_V1		1
-#define SUN60I_ISP_STAT_API_V1		1
 
 /* Module enable / config update bitmasks */
 #define SUN60I_ISP_MOD_BLC		(1U << 0)
@@ -93,24 +92,53 @@ struct sun60i_isp_params_cfg {
 	struct sun60i_isp_gamma_config gamma;
 };
 
+#define SUN60I_ISP_STAT_REGS_SIZE	0x0100
 #define SUN60I_ISP_STAT_AE_SIZE		0x0360
+#define SUN60I_ISP_STAT_RES_SIZE	0x0020
+#define SUN60I_ISP_STAT_AF_SIZE		0x0c00
 #define SUN60I_ISP_STAT_AWB_SIZE	0x1800
+#define SUN60I_ISP_STAT_AFS_SIZE	0x0200
 #define SUN60I_ISP_STAT_HIST0_SIZE	0x0400
+#define SUN60I_ISP_STAT_HIST1_SIZE	0x0400
+#define SUN60I_ISP_STAT_PLTM_SIZE	0x0780
 
 /**
- * struct sun60i_isp_stat_buffer - ISP 602 per-frame 3A statistics
- * @version: API version (SUN60I_ISP_STAT_API_V1)
- * @frame_id: Monotonic ISP frame counter
- * @ae: Raw hardware AE statistics block (save_buf + 0x0100, 864 bytes)
- * @awb: Raw hardware AWB RGB statistics block (save_buf + 0x4080, 6144 bytes)
- * @hist0: Raw hardware Histogram 0 block (save_buf + 0x5a80, 1024 bytes)
+ * struct sun60i_isp_stat_buffer - ISP 602 per-frame statistics
+ *
+ * The ISP writes this buffer itself: the layout is the hardware save area
+ * (27136 bytes, vendor isp600_reg_cfg.h ISP_STAT_*_SIZE). Only the AE, AWB
+ * and HIST0 blocks are enabled by the driver; the other blocks are not
+ * written. The frame the statistics belong to is the vb2 buffer sequence,
+ * which is shared with the params buffers and the ISP FRAME_SYNC event.
+ *
+ * @regs: save registers
+ * @ae: AE statistics (offset 0x0100)
+ * @reserved: reserved
+ * @af_iir_acc: AF IIR accumulators
+ * @af_fir_acc: AF FIR accumulators
+ * @af_iir_cnt: AF IIR counters
+ * @af_fir_cnt: AF FIR counters
+ * @af_hl_cnt: AF highlight counters
+ * @awb: AWB RGB statistics (offset 0x4080)
+ * @afs: anti-flicker statistics
+ * @hist0: histogram 0 (offset 0x5a80)
+ * @hist1: histogram 1
+ * @pltm: PLTM luminance statistics
  */
 struct sun60i_isp_stat_buffer {
-	__u32 version;
-	__u32 frame_id;
+	__u8 regs[SUN60I_ISP_STAT_REGS_SIZE];
 	__u8 ae[SUN60I_ISP_STAT_AE_SIZE];
+	__u8 reserved[SUN60I_ISP_STAT_RES_SIZE];
+	__u8 af_iir_acc[SUN60I_ISP_STAT_AF_SIZE];
+	__u8 af_fir_acc[SUN60I_ISP_STAT_AF_SIZE];
+	__u8 af_iir_cnt[SUN60I_ISP_STAT_AF_SIZE];
+	__u8 af_fir_cnt[SUN60I_ISP_STAT_AF_SIZE];
+	__u8 af_hl_cnt[SUN60I_ISP_STAT_AF_SIZE];
 	__u8 awb[SUN60I_ISP_STAT_AWB_SIZE];
+	__u8 afs[SUN60I_ISP_STAT_AFS_SIZE];
 	__u8 hist0[SUN60I_ISP_STAT_HIST0_SIZE];
+	__u8 hist1[SUN60I_ISP_STAT_HIST1_SIZE];
+	__u8 pltm[SUN60I_ISP_STAT_PLTM_SIZE];
 };
 
 #endif /* _UAPI_SUN60I_ISP_CONFIG_H */
