@@ -945,6 +945,8 @@
 		mipi0: csi@5811000 {
 			compatible = "allwinner,sun55i-a523-mipi-csi2";
 			reg = <0x05811000 0x400>;
+			/* CSI_CMB, shared by the combo ports */
+			interrupts = <GIC_SPI 133 IRQ_TYPE_LEVEL_HIGH>;
 
 			phys = <&dphy0>;
 			phy-names = "dphy";
@@ -983,6 +985,8 @@
 		mipi1: csi@5811400 {
 			compatible = "allwinner,sun55i-a523-mipi-csi2";
 			reg = <0x05811400 0x400>;
+			/* CSI_CMB, shared by the combo ports */
+			interrupts = <GIC_SPI 133 IRQ_TYPE_LEVEL_HIGH>;
 
 			phys = <&dphy1>;
 			phy-names = "dphy";
