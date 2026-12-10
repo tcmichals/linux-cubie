@@ -1095,6 +1095,34 @@ static void sun60i_isp_stream_stop(struct sun60i_isp_ch *ch)
 	sun60i_isp_tdm_free_ch_bufs(ch);
 }
 
+/*
+ * The version register reads 0 unless the CSI has enabled the CSIC ISP
+ * clock gate, which it does only for streaming, so read it at stream start
+ * as the vendor driver does (sunxi_isp_subdev_init()). Keep the first
+ * non-zero value. Called with stream_lock held and the ISP powered.
+ */
+static void sun60i_isp_read_version(struct sun60i_isp_dev *isp)
+{
+	u32 ver;
+
+	if (isp->isp_ver)
+		return;
+
+	writel(ISP_TOP_VER_RD_EN, isp->regs + ISP_TOP_CFG0_REG);
+	ver = readl(isp->regs + ISP_VER_CFG_REG);
+	writel(0, isp->regs + ISP_TOP_CFG0_REG);
+
+	if (!ver) {
+		dev_dbg(isp->dev, "ISP version reads 0\n");
+		return;
+	}
+
+	isp->isp_ver = ver;
+	dev_info(isp->dev, "ISP version 0x%08x (%lx.%lx)\n", ver,
+		 FIELD_GET(ISP_VER_BIG_MASK, ver),
+		 FIELD_GET(ISP_VER_SMALL_MASK, ver));
+}
+
 static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
 {
 	struct sun60i_isp_ch *ch = to_sun60i_isp_ch(sd);
@@ -1139,6 +1167,7 @@ static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
 				mutex_unlock(&isp->stream_lock);
 				return ret;
 			}
+			sun60i_isp_read_version(isp);
 		}
 
 		/*
@@ -1390,6 +1419,7 @@ static int sun60i_isp_log_status(struct v4l2_subdev *sd)
 
 	spin_lock_irqsave(&isp->lock, flags);
 
+	dev_info(isp->dev, "ISP version 0x%08x\n", isp->isp_ver);
 	dev_info(isp->dev, "ch%u: streaming %u, frame sequence %u\n",
 		 ch->id, ch->streaming, ch->frame_sequence);
 	for (i = 0; i < ARRAY_SIZE(sun60i_isp_errors); i++)
@@ -1417,6 +1447,8 @@ static void sun60i_isp_debugfs_init(struct sun60i_isp_dev *isp)
 	char name[8];
 
 	isp->debugfs_dir = debugfs_create_dir(dev_name(isp->dev), NULL);
+	debugfs_create_x32("isp_version", 0444, isp->debugfs_dir,
+			   &isp->isp_ver);
 
 	for (c = 0; c < SUN60I_ISP_MAX_CH; c++) {
 		struct sun60i_isp_ch *ch = &isp->ch[c];
@@ -2176,20 +2208,6 @@ static int sun60i_isp_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, isp);
 	pm_runtime_enable(dev);
-
-	/* Probe silicon hardware version */
-	ret = sun60i_isp_hw_power_on(isp);
-	if (!ret) {
-		writel(ISP_TOP_VER_RD_EN, isp->regs + ISP_TOP_CFG0_REG);
-		isp->isp_ver = readl(isp->regs + ISP_VER_CFG_REG);
-		writel(0, isp->regs + ISP_TOP_CFG0_REG);
-		sun60i_isp_hw_power_off(isp);
-
-		dev_info(dev, "Allwinner Hardware ISP version: 0x%08x (rev %x.%x)\n",
-			 isp->isp_ver,
-			 (isp->isp_ver >> 12) & 0xfff,
-			 isp->isp_ver & 0xfff);
-	}
 
 	for (i = 0; i < SUN60I_ISP_MAX_CH; i++) {
 		ret = sun60i_isp_setup_channel(pdev, isp, i);

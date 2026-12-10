@@ -184,6 +184,7 @@ struct sun60i_isp_dev {
 	const struct sun60i_isp_variant	*variant;
 	struct sun60i_isp_ch		ch[SUN60I_ISP_MAX_CH];
 
+	/* ISP_VER_CFG_REG, read at the first stream start; 0 until then */
 	u32				isp_ver;
 	int				stream_count;
 	bool				tdm_active;
