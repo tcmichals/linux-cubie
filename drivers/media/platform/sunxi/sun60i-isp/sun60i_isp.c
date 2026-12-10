@@ -1494,8 +1494,20 @@ static const struct v4l2_subdev_pad_ops sun60i_isp_pad_ops = {
 	.link_validate = v4l2_subdev_link_validate_default,
 };
 
+/*
+ * The params pad is fed by a metadata video device, which has no media bus
+ * format to compare: skip it, as c3-isp-core.c and mali-c55-isp.c do.
+ */
+static int sun60i_isp_link_validate(struct media_link *link)
+{
+	if (link->sink->index == SUN60I_ISP_PAD_PARAMS)
+		return 0;
+
+	return v4l2_subdev_link_validate(link);
+}
+
 static const struct media_entity_operations sun60i_isp_entity_ops = {
-	.link_validate = v4l2_subdev_link_validate,
+	.link_validate = sun60i_isp_link_validate,
 };
 
 static const struct v4l2_subdev_ops sun60i_isp_subdev_ops = {
