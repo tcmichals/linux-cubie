@@ -1110,6 +1110,13 @@
 				 <&ccu CLK_MBUS_ISP>,
 				 <&ccu CLK_BUS_CSI>;
 			clock-names = "mod", "ram", "bus";
+			/*
+			 * 540 MHz as in the vendor board files (csi_isp),
+			 * below CLK_CSI, with the CSIC async bridge
+			 */
+			assigned-clocks = <&ccu CLK_PLL_VIDEO1_4X>, <&ccu CLK_ISP>;
+			assigned-clock-parents = <0>, <&ccu CLK_PLL_VIDEO1_4X>;
+			assigned-clock-rates = <1080000000>, <540000000>;
 			resets = <&ccu RST_BUS_CSI>;
 			power-domains = <&pck600 PD_VI>;
 			status = "disabled";
