@@ -342,6 +342,8 @@ sun55i_a523_csi_resources_setup(struct sun6i_csi_device *csi_dev,
 			     &a523->frames_lost);
 	debugfs_create_ulong("dma_resets", 0444, a523->debugfs_dir,
 			     &a523->dma_resets);
+	debugfs_create_ulong("frames_no_buffer", 0444, a523->debugfs_dir,
+			     &csi_dev->capture.state.no_buffer);
 
 	return 0;
 }

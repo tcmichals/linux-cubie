@@ -508,9 +508,12 @@ static void sun6i_csi_capture_state_complete(struct sun6i_csi_device *csi_dev)
 	/*
 	 * A frame starts: it gets the number of frames completed so far as
 	 * its sequence. Without a pending buffer, the DMA writes the new frame
-	 * over the current buffer again.
+	 * over the current buffer again: the frame in it is lost because
+	 * userspace has not queued a buffer, which is counted apart from the
+	 * frames the hardware drops.
 	 */
 	if (!state->pending) {
+		state->no_buffer++;
 		if (state->current)
 			state->current->v4l2_buffer.sequence = state->sequence;
 		state->error = false;

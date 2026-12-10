@@ -48,6 +48,8 @@ struct sun6i_csi_capture_state {
 	bool				setup;
 	/* The frame being captured had a DMA error */
 	bool				error;
+	/* Frames that started with no buffer queued (debugfs) */
+	unsigned long			no_buffer;
 };
 
 struct sun6i_csi_capture {
