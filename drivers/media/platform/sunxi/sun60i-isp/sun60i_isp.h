@@ -20,6 +20,7 @@
 #include <linux/spinlock.h>
 #include <linux/sun60i-isp-config.h>
 #include <linux/wait.h>
+#include <linux/workqueue.h>
 #include <media/v4l2-async.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-subdev.h>
@@ -35,11 +36,55 @@
 #define SUN60I_ISP_PAD_STATS	3
 #define SUN60I_ISP_NUM_PADS	4
 
+/*
+ * Three load buffers: the one the ISP loads from (active), the one it loaded
+ * from before the last switch (retiring, kept until the next PARA_LOAD) and
+ * one the params worker fills with the next parameters.
+ */
+#define SUN60I_ISP_LOAD_BUF_NUM	3
+
 struct sun60i_isp_dev;
 
+/**
+ * struct sun60i_isp_params_hw - load-buffer values of one params buffer
+ * @en_mask: ISP_MOD1_* enable bits to change in ISP_LOAD_MODULE_BYPASS1
+ * @en_val: new value of the bits in @en_mask
+ * @cfg_update: SUN60I_ISP_MOD_* blocks whose values below are valid
+ * @blc: ISP_LOAD_BLC_OFFSET0/1 fields
+ * @wb: ISP_LOAD_WB_GAIN0/1 fields
+ * @ccm: ISP_LOAD_CCM_M0..M4 and ISP_LOAD_CCM_OFF fields
+ * @gamma: packed RGB gamma table (10 bits per colour)
+ */
+struct sun60i_isp_params_hw {
+	u32 en_mask;
+	u32 en_val;
+	u32 cfg_update;
+	u32 blc[2];
+	u32 wb[2];
+	u32 ccm[6];
+	u32 gamma[SUN60I_ISP_GAMMA_LUT_SIZE];
+};
+
+/**
+ * struct sun60i_isp_params_shadow - kernel copy of a params buffer
+ * @cfg: copy of the userspace buffer, taken and validated in buf_prepare
+ * @hw: load-buffer values computed from @cfg in buf_prepare
+ */
+struct sun60i_isp_params_shadow {
+	struct sun60i_isp_params_cfg cfg;
+	struct sun60i_isp_params_hw hw;
+};
+
+/**
+ * struct sun60i_isp_meta_buf - params or stats buffer
+ * @vb: vb2 buffer
+ * @list: entry in the queue's buf_list
+ * @shadow: params buffers only: kernel copy, allocated in buf_init
+ */
 struct sun60i_isp_meta_buf {
 	struct vb2_v4l2_buffer vb;
 	struct list_head list;
+	struct sun60i_isp_params_shadow *shadow;
 };
 
 struct sun60i_isp_meta_node {
@@ -49,6 +94,8 @@ struct sun60i_isp_meta_node {
 	struct mutex lock;
 	struct list_head buf_list;
 	bool registered;
+	/* Between start_streaming and stop_streaming, under isp->lock */
+	bool streaming;
 };
 
 struct sun60i_isp_variant {
@@ -71,15 +118,25 @@ struct sun60i_isp_ch {
 	struct v4l2_mbus_framefmt	format;
 
 	/* Coherent DMA parameter buffers */
-	void				*load_buf[2];
-	dma_addr_t			load_dma[2];
+	void				*load_buf[SUN60I_ISP_LOAD_BUF_NUM];
+	dma_addr_t			load_dma[SUN60I_ISP_LOAD_BUF_NUM];
 	void				*save_buf;
 	dma_addr_t			save_dma;
 	void				*save_load_buf;
 	dma_addr_t			save_load_dma;
+
+	/*
+	 * Latest load-buffer contents. Changed only by the params worker and
+	 * at stream start, while the worker cannot run.
+	 */
+	u32				*load_img;
+	struct work_struct		params_work;
+	/* Load buffer indexes (-1: none) and ready params, under isp->lock */
 	int				active_load_idx;
-	bool				params_pending;
-	bool				gamma_pending;
+	int				retire_load_idx;
+	int				ready_load_idx;
+	bool				ready_gamma;
+	struct sun60i_isp_meta_buf	*ready_params;
 
 	struct sun60i_isp_meta_node	params;
 	struct sun60i_isp_meta_node	stats;

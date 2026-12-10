@@ -63,136 +63,274 @@ static const struct sun60i_isp_variant sun55i_a523_isp_var = {
 	},
 };
 
-static void sun60i_isp_apply_params(void *load,
-				    const struct sun60i_isp_params_cfg *cfg,
-				    bool *gamma_updated)
+#define SUN60I_ISP_MOD_ALL	(SUN60I_ISP_MOD_BLC | SUN60I_ISP_MOD_WB | \
+				 SUN60I_ISP_MOD_CCM | SUN60I_ISP_MOD_GAMMA)
+
+/* Widths of the load-buffer fields the params are written to */
+#define SUN60I_ISP_BLC_BITS		13
+#define SUN60I_ISP_WB_GAIN_MAX		GENMASK(11, 0)
+#define SUN60I_ISP_CCM_COEFF_BITS	12
+#define SUN60I_ISP_CCM_OFFSET_BITS	13
+#define SUN60I_ISP_GAMMA_MAX		GENMASK(9, 0)
+
+static bool sun60i_isp_fits_signed(s32 val, unsigned int bits)
 {
-	u32 val;
+	return val >= -(1 << (bits - 1)) && val < (1 << (bits - 1));
+}
+
+/*
+ * Check the kernel copy of a params buffer. Only the blocks selected in
+ * module_cfg_update are checked. The hardware fields are narrower than the
+ * uAPI types, so values that do not fit are rejected instead of truncated.
+ */
+static int sun60i_isp_params_validate(const struct sun60i_isp_params_cfg *cfg)
+{
+	unsigned int i;
 
 	if (cfg->version != SUN60I_ISP_PARAM_API_V1)
-		return;
+		return -EINVAL;
 
-	if (cfg->module_en_update) {
-		val = readl((u8 *)load + ISP_LOAD_MODULE_BYPASS1);
-		if (cfg->module_en_update & SUN60I_ISP_MOD_BLC) {
-			if (cfg->module_ens & SUN60I_ISP_MOD_BLC)
-				val |= ISP_MOD1_BLC_EN;
-			else
-				val &= ~ISP_MOD1_BLC_EN;
-		}
-		if (cfg->module_en_update & SUN60I_ISP_MOD_WB) {
-			if (cfg->module_ens & SUN60I_ISP_MOD_WB)
-				val |= ISP_MOD1_WB_EN;
-			else
-				val &= ~ISP_MOD1_WB_EN;
-		}
-		if (cfg->module_en_update & SUN60I_ISP_MOD_CCM) {
-			if (cfg->module_ens & SUN60I_ISP_MOD_CCM)
-				val |= ISP_MOD1_CCM_EN;
-			else
-				val &= ~ISP_MOD1_CCM_EN;
-		}
-		if (cfg->module_en_update & SUN60I_ISP_MOD_GAMMA) {
-			if (cfg->module_ens & SUN60I_ISP_MOD_GAMMA)
-				val |= ISP_MOD1_GAMMA_EN;
-			else
-				val &= ~ISP_MOD1_GAMMA_EN;
-		}
-		writel(val, (u8 *)load + ISP_LOAD_MODULE_BYPASS1);
-	}
+	if ((cfg->module_en_update | cfg->module_ens | cfg->module_cfg_update) &
+	    ~SUN60I_ISP_MOD_ALL)
+		return -EINVAL;
 
 	if (cfg->module_cfg_update & SUN60I_ISP_MOD_BLC) {
-		val = readl((u8 *)load + ISP_LOAD_BLC_OFFSET0) & 0xe000e000;
-		val |= ((u32)(cfg->blc.gr & 0x1fff) << 16) | (cfg->blc.r & 0x1fff);
-		writel(val, (u8 *)load + ISP_LOAD_BLC_OFFSET0);
-
-		val = readl((u8 *)load + ISP_LOAD_BLC_OFFSET1) & 0xe000e000;
-		val |= ((u32)(cfg->blc.b & 0x1fff) << 16) | (cfg->blc.gb & 0x1fff);
-		writel(val, (u8 *)load + ISP_LOAD_BLC_OFFSET1);
+		if (!sun60i_isp_fits_signed(cfg->blc.r, SUN60I_ISP_BLC_BITS) ||
+		    !sun60i_isp_fits_signed(cfg->blc.gr, SUN60I_ISP_BLC_BITS) ||
+		    !sun60i_isp_fits_signed(cfg->blc.gb, SUN60I_ISP_BLC_BITS) ||
+		    !sun60i_isp_fits_signed(cfg->blc.b, SUN60I_ISP_BLC_BITS))
+			return -EINVAL;
 	}
 
 	if (cfg->module_cfg_update & SUN60I_ISP_MOD_WB) {
-		val = readl((u8 *)load + ISP_LOAD_WB_GAIN0) & 0xf000f000;
-		val |= ((u32)(cfg->wb.gr & 0xfff) << 16) | (cfg->wb.r & 0xfff);
-		writel(val, (u8 *)load + ISP_LOAD_WB_GAIN0);
-
-		val = readl((u8 *)load + ISP_LOAD_WB_GAIN1) & 0xf000f000;
-		val |= ((u32)(cfg->wb.b & 0xfff) << 16) | (cfg->wb.gb & 0xfff);
-		writel(val, (u8 *)load + ISP_LOAD_WB_GAIN1);
+		if (cfg->wb.r > SUN60I_ISP_WB_GAIN_MAX ||
+		    cfg->wb.gr > SUN60I_ISP_WB_GAIN_MAX ||
+		    cfg->wb.gb > SUN60I_ISP_WB_GAIN_MAX ||
+		    cfg->wb.b > SUN60I_ISP_WB_GAIN_MAX)
+			return -EINVAL;
 	}
 
 	if (cfg->module_cfg_update & SUN60I_ISP_MOD_CCM) {
-		const s16 *c = cfg->ccm.coeff;
-		const s16 *o = cfg->ccm.offset;
-
-		val = readl((u8 *)load + ISP_LOAD_CCM_M0) & 0xf000f000;
-		val |= ((u32)(c[1] & 0xfff) << 16) | (c[0] & 0xfff);
-		writel(val, (u8 *)load + ISP_LOAD_CCM_M0);
-
-		val = readl((u8 *)load + ISP_LOAD_CCM_M1) & 0xf000f000;
-		val |= ((u32)(c[3] & 0xfff) << 16) | (c[2] & 0xfff);
-		writel(val, (u8 *)load + ISP_LOAD_CCM_M1);
-
-		val = readl((u8 *)load + ISP_LOAD_CCM_M2) & 0xf000f000;
-		val |= ((u32)(c[5] & 0xfff) << 16) | (c[4] & 0xfff);
-		writel(val, (u8 *)load + ISP_LOAD_CCM_M2);
-
-		val = readl((u8 *)load + ISP_LOAD_CCM_M3) & 0xf000f000;
-		val |= ((u32)(c[7] & 0xfff) << 16) | (c[6] & 0xfff);
-		writel(val, (u8 *)load + ISP_LOAD_CCM_M3);
-
-		val = readl((u8 *)load + ISP_LOAD_CCM_M4) & 0xe000f000;
-		val |= ((u32)(o[0] & 0x1fff) << 16) | (c[8] & 0xfff);
-		writel(val, (u8 *)load + ISP_LOAD_CCM_M4);
-
-		val = readl((u8 *)load + ISP_LOAD_CCM_OFF) & 0xe000e000;
-		val |= ((u32)(o[2] & 0x1fff) << 16) | (o[1] & 0x1fff);
-		writel(val, (u8 *)load + ISP_LOAD_CCM_OFF);
+		for (i = 0; i < ARRAY_SIZE(cfg->ccm.coeff); i++)
+			if (!sun60i_isp_fits_signed(cfg->ccm.coeff[i],
+						    SUN60I_ISP_CCM_COEFF_BITS))
+				return -EINVAL;
+		for (i = 0; i < ARRAY_SIZE(cfg->ccm.offset); i++)
+			if (!sun60i_isp_fits_signed(cfg->ccm.offset[i],
+						    SUN60I_ISP_CCM_OFFSET_BITS))
+				return -EINVAL;
 	}
 
 	if (cfg->module_cfg_update & SUN60I_ISP_MOD_GAMMA) {
-		u32 *gamma = (u32 *)((u8 *)load + ISP_LOAD_GAMMA_OFFSET);
-		u32 i;
+		for (i = 0; i < SUN60I_ISP_GAMMA_LUT_SIZE; i++)
+			if (cfg->gamma.lut_r[i] > SUN60I_ISP_GAMMA_MAX ||
+			    cfg->gamma.lut_g[i] > SUN60I_ISP_GAMMA_MAX ||
+			    cfg->gamma.lut_b[i] > SUN60I_ISP_GAMMA_MAX)
+				return -EINVAL;
+	}
 
-		for (i = 0; i < ISP_GAMMA_TBL_LEN; i++) {
-			u32 r = min_t(u32, cfg->gamma.lut_r[i], 1023);
-			u32 g = min_t(u32, cfg->gamma.lut_g[i], 1023);
-			u32 b = min_t(u32, cfg->gamma.lut_b[i], 1023);
+	return 0;
+}
 
-			gamma[i] = r | (g << 10) | (b << 20);
-		}
-		*gamma_updated = true;
+/* Two signed or unsigned fields packed as lo | hi << 16 */
+static u32 sun60i_isp_pack2(s32 lo, s32 hi, u32 mask)
+{
+	return (((u32)hi & mask) << 16) | ((u32)lo & mask);
+}
+
+/* Compute the load-buffer values of a validated params buffer */
+static void sun60i_isp_params_compute(const struct sun60i_isp_params_cfg *cfg,
+				      struct sun60i_isp_params_hw *hw)
+{
+	static const struct {
+		u32 mod;
+		u32 en;
+	} en_map[] = {
+		{ SUN60I_ISP_MOD_BLC, ISP_MOD1_BLC_EN },
+		{ SUN60I_ISP_MOD_WB, ISP_MOD1_WB_EN },
+		{ SUN60I_ISP_MOD_CCM, ISP_MOD1_CCM_EN },
+		{ SUN60I_ISP_MOD_GAMMA, ISP_MOD1_GAMMA_EN },
+	};
+	const s16 *c = cfg->ccm.coeff;
+	const s16 *o = cfg->ccm.offset;
+	unsigned int i;
+
+	hw->en_mask = 0;
+	hw->en_val = 0;
+	for (i = 0; i < ARRAY_SIZE(en_map); i++) {
+		if (!(cfg->module_en_update & en_map[i].mod))
+			continue;
+		hw->en_mask |= en_map[i].en;
+		if (cfg->module_ens & en_map[i].mod)
+			hw->en_val |= en_map[i].en;
+	}
+
+	hw->cfg_update = cfg->module_cfg_update;
+
+	hw->blc[0] = sun60i_isp_pack2(cfg->blc.r, cfg->blc.gr, 0x1fff);
+	hw->blc[1] = sun60i_isp_pack2(cfg->blc.gb, cfg->blc.b, 0x1fff);
+
+	hw->wb[0] = sun60i_isp_pack2(cfg->wb.r, cfg->wb.gr, 0xfff);
+	hw->wb[1] = sun60i_isp_pack2(cfg->wb.gb, cfg->wb.b, 0xfff);
+
+	hw->ccm[0] = sun60i_isp_pack2(c[0], c[1], 0xfff);
+	hw->ccm[1] = sun60i_isp_pack2(c[2], c[3], 0xfff);
+	hw->ccm[2] = sun60i_isp_pack2(c[4], c[5], 0xfff);
+	hw->ccm[3] = sun60i_isp_pack2(c[6], c[7], 0xfff);
+	hw->ccm[4] = (((u32)o[0] & 0x1fff) << 16) | ((u32)c[8] & 0xfff);
+	hw->ccm[5] = sun60i_isp_pack2(o[1], o[2], 0x1fff);
+
+	if (cfg->module_cfg_update & SUN60I_ISP_MOD_GAMMA) {
+		for (i = 0; i < SUN60I_ISP_GAMMA_LUT_SIZE; i++)
+			hw->gamma[i] = cfg->gamma.lut_r[i] |
+				       (cfg->gamma.lut_g[i] << 10) |
+				       (cfg->gamma.lut_b[i] << 20);
 	}
 }
 
-/* Must be called with isp->lock held */
-static void sun60i_isp_stage_next_params(struct sun60i_isp_ch *ch)
+static void sun60i_isp_img_update(u32 *img, unsigned int offset, u32 keep,
+				  u32 val)
 {
-	struct sun60i_isp_meta_buf *mbuf;
-	struct sun60i_isp_params_cfg *cfg;
-	bool gamma_updated = false;
-	int next;
+	img[offset / 4] = (img[offset / 4] & keep) | val;
+}
 
-	if (ch->params_pending || list_empty(&ch->params.buf_list))
+/*
+ * Apply precomputed params to a load-buffer image. Returns true when the
+ * gamma table changed, so that the ISP must be told to reload it.
+ */
+static bool sun60i_isp_params_apply(u32 *img,
+				    const struct sun60i_isp_params_hw *hw)
+{
+	if (hw->en_mask)
+		sun60i_isp_img_update(img, ISP_LOAD_MODULE_BYPASS1,
+				      ~hw->en_mask, hw->en_val);
+
+	if (hw->cfg_update & SUN60I_ISP_MOD_BLC) {
+		sun60i_isp_img_update(img, ISP_LOAD_BLC_OFFSET0, 0xe000e000,
+				      hw->blc[0]);
+		sun60i_isp_img_update(img, ISP_LOAD_BLC_OFFSET1, 0xe000e000,
+				      hw->blc[1]);
+	}
+
+	if (hw->cfg_update & SUN60I_ISP_MOD_WB) {
+		sun60i_isp_img_update(img, ISP_LOAD_WB_GAIN0, 0xf000f000,
+				      hw->wb[0]);
+		sun60i_isp_img_update(img, ISP_LOAD_WB_GAIN1, 0xf000f000,
+				      hw->wb[1]);
+	}
+
+	if (hw->cfg_update & SUN60I_ISP_MOD_CCM) {
+		sun60i_isp_img_update(img, ISP_LOAD_CCM_M0, 0xf000f000,
+				      hw->ccm[0]);
+		sun60i_isp_img_update(img, ISP_LOAD_CCM_M1, 0xf000f000,
+				      hw->ccm[1]);
+		sun60i_isp_img_update(img, ISP_LOAD_CCM_M2, 0xf000f000,
+				      hw->ccm[2]);
+		sun60i_isp_img_update(img, ISP_LOAD_CCM_M3, 0xf000f000,
+				      hw->ccm[3]);
+		sun60i_isp_img_update(img, ISP_LOAD_CCM_M4, 0xe000f000,
+				      hw->ccm[4]);
+		sun60i_isp_img_update(img, ISP_LOAD_CCM_OFF, 0xe000e000,
+				      hw->ccm[5]);
+	}
+
+	if (hw->cfg_update & SUN60I_ISP_MOD_GAMMA) {
+		memcpy(&img[ISP_LOAD_GAMMA_OFFSET / 4], hw->gamma,
+		       sizeof(hw->gamma));
+		return true;
+	}
+
+	return false;
+}
+
+/* Must be called with isp->lock held */
+static int sun60i_isp_free_load_idx(struct sun60i_isp_ch *ch)
+{
+	int i;
+
+	for (i = 0; i < SUN60I_ISP_LOAD_BUF_NUM; i++)
+		if (i != ch->active_load_idx && i != ch->retire_load_idx &&
+		    i != ch->ready_load_idx)
+			return i;
+
+	return -1;
+}
+
+/*
+ * Build the next load buffer from the first queued params buffer, in process
+ * context. The PARA_LOAD interrupt then only switches the load address.
+ */
+static void sun60i_isp_params_work(struct work_struct *work)
+{
+	struct sun60i_isp_ch *ch = container_of(work, struct sun60i_isp_ch,
+						params_work);
+	struct sun60i_isp_dev *isp = ch->isp;
+	struct sun60i_isp_meta_buf *mbuf;
+	unsigned long flags;
+	bool gamma;
+	int idx;
+
+	spin_lock_irqsave(&isp->lock, flags);
+	if (!ch->streaming || !ch->params.streaming ||
+	    ch->ready_load_idx >= 0 || list_empty(&ch->params.buf_list)) {
+		spin_unlock_irqrestore(&isp->lock, flags);
 		return;
+	}
+
+	idx = sun60i_isp_free_load_idx(ch);
+	if (idx < 0) {
+		/* The PARA_LOAD interrupt frees one and queues the work */
+		spin_unlock_irqrestore(&isp->lock, flags);
+		return;
+	}
 
 	mbuf = list_first_entry(&ch->params.buf_list,
 				struct sun60i_isp_meta_buf, list);
 	list_del(&mbuf->list);
+	spin_unlock_irqrestore(&isp->lock, flags);
 
-	cfg = vb2_plane_vaddr(&mbuf->vb.vb2_buf, 0);
-	if (cfg && vb2_get_plane_payload(&mbuf->vb.vb2_buf, 0) >= sizeof(*cfg)) {
-		next = ch->active_load_idx ^ 1;
-		memcpy(ch->load_buf[next], ch->load_buf[ch->active_load_idx],
-		       ISP_LOAD_DRAM_SIZE);
-		sun60i_isp_apply_params(ch->load_buf[next], cfg, &gamma_updated);
-		ch->params_pending = true;
-		ch->gamma_pending = gamma_updated;
+	gamma = sun60i_isp_params_apply(ch->load_img, &mbuf->shadow->hw);
+	memcpy(ch->load_buf[idx], ch->load_img, ISP_LOAD_DRAM_SIZE);
+
+	spin_lock_irqsave(&isp->lock, flags);
+	if (ch->streaming && ch->params.streaming) {
+		ch->ready_load_idx = idx;
+		ch->ready_gamma = gamma;
+		ch->ready_params = mbuf;
+		mbuf = NULL;
+	} else if (ch->params.streaming) {
+		/* The ISP stopped meanwhile: keep it for the next start */
+		list_add(&mbuf->list, &ch->params.buf_list);
+		mbuf = NULL;
 	}
+	spin_unlock_irqrestore(&isp->lock, flags);
 
-	mbuf->vb.sequence = ch->frame_count;
-	mbuf->vb.vb2_buf.timestamp = ktime_get_ns();
-	vb2_buffer_done(&mbuf->vb.vb2_buf, VB2_BUF_STATE_DONE);
+	if (mbuf)
+		vb2_buffer_done(&mbuf->vb.vb2_buf, VB2_BUF_STATE_ERROR);
+}
+
+/*
+ * Take back the built but not yet used params buffer, if any. While the
+ * params queue streams, it goes back to the head of the queue to be applied
+ * at the next stream start; otherwise it is returned with an error.
+ */
+static void sun60i_isp_params_drop_ready(struct sun60i_isp_ch *ch)
+{
+	struct sun60i_isp_meta_buf *mbuf;
+	unsigned long flags;
+
+	spin_lock_irqsave(&ch->isp->lock, flags);
+	mbuf = ch->ready_params;
+	ch->ready_params = NULL;
+	ch->ready_load_idx = -1;
+	if (mbuf && ch->params.streaming) {
+		list_add(&mbuf->list, &ch->params.buf_list);
+		mbuf = NULL;
+	}
+	spin_unlock_irqrestore(&ch->isp->lock, flags);
+
+	if (mbuf)
+		vb2_buffer_done(&mbuf->vb.vb2_buf, VB2_BUF_STATE_ERROR);
 }
 
 static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
@@ -256,23 +394,34 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 	}
 
 	if (status & ISP_IRQ_PARA_LOAD) {
+		struct sun60i_isp_meta_buf *mbuf = ch->ready_params;
 		u32 val = readl(ch->ahb + ISP_AHB_CFG0);
 
-		sun60i_isp_stage_next_params(ch);
-		if (ch->params_pending) {
-			int next = ch->active_load_idx ^ 1;
+		/*
+		 * The ISP has loaded the active buffer for this frame, so the
+		 * buffer it used before the previous switch is free again.
+		 */
+		ch->retire_load_idx = -1;
 
-			writel(ch->load_dma[next] >> 2,
+		if (mbuf) {
+			writel(ch->load_dma[ch->ready_load_idx] >> 2,
 			       ch->ahb + ISP_AHB_LOAD_ADDR);
-			ch->active_load_idx = next;
-			ch->params_pending = false;
-			if (ch->gamma_pending) {
+			ch->retire_load_idx = ch->active_load_idx;
+			ch->active_load_idx = ch->ready_load_idx;
+			ch->ready_load_idx = -1;
+			ch->ready_params = NULL;
+			if (ch->ready_gamma)
 				val |= ISP_AHB_GAMMA_UPDATE;
-				ch->gamma_pending = false;
-			}
+
+			mbuf->vb.sequence = ch->frame_count;
+			mbuf->vb.vb2_buf.timestamp = ktime_get_ns();
+			vb2_buffer_done(&mbuf->vb.vb2_buf, VB2_BUF_STATE_DONE);
 		}
 		val |= ISP_AHB_PARA_READY;
 		writel(val, ch->ahb + ISP_AHB_CFG0);
+
+		if (!list_empty(&ch->params.buf_list))
+			queue_work(system_highpri_wq, &ch->params_work);
 	}
 
 	if (unlikely(status & ISP_IRQ_ERRORS)) {
@@ -528,12 +677,22 @@ static void sun60i_isp_tdm_rx_stop(struct sun60i_isp_ch *ch)
 	ch->tdm_rx_active = false;
 }
 
-static void sun60i_isp_init_load_buffer(struct sun60i_isp_ch *ch,
-					u32 width, u32 height)
+/*
+ * Build the default load image in ch->load_img for the current format. Each
+ * stream start begins from these defaults; parameters of an earlier session
+ * are not kept, as in rkisp1_params_pre_configure() and
+ * c3_isp_params_pre_cfg(). BLC stays disabled (default MODULE_BYPASS1 has
+ * only WB): userspace sends the sensor black level in a params buffer.
+ */
+static void sun60i_isp_init_load_image(struct sun60i_isp_ch *ch,
+				       u32 width, u32 height)
 {
 	struct sun60i_isp_dev *isp = ch->isp;
-	u32 *load = ch->load_buf[0];
-	u32 val;
+	u32 bayer = sun60i_isp_mbus_to_bayer(ch->format.code);
+	u32 *load = ch->load_img;
+	u32 *gamma;
+	u32 *seed;
+	u32 i;
 
 	/* 1. Copy default register values */
 	memcpy(load, isp602_default_reg, ISP_LOAD_REG_SIZE);
@@ -548,64 +707,46 @@ static void sun60i_isp_init_load_buffer(struct sun60i_isp_ch *ch,
 
 	/* A523 takes the save-load buffer address from the load buffer */
 	if (!isp->variant->has_save_load_reg)
-		writel(ch->save_load_dma >> 2,
-		       (u8 *)load + ISP_LOAD_SAVE_LOAD_ADDR_A523);
+		load[ISP_LOAD_SAVE_LOAD_ADDR_A523 / 4] = ch->save_load_dma >> 2;
 
-	/* 3. Input Bayer format */
-	val = readl((u8 *)load + ISP_LOAD_GLOBAL_CFG0);
-	val = (val & ~0x7) | sun60i_isp_mbus_to_bayer(ch->format.code);
-	writel(val, (u8 *)load + ISP_LOAD_GLOBAL_CFG0);
+	/* 3. Input Bayer format, also in the save-load random seed */
+	sun60i_isp_img_update(load, ISP_LOAD_GLOBAL_CFG0, ~0x7, bayer);
 
-	/* Save-load buffer random seed format */
-	if (ch->save_load_buf) {
-		u32 *save_load = ch->save_load_buf;
-		u32 bayer = sun60i_isp_mbus_to_bayer(ch->format.code);
-
-		val = readl((u8 *)save_load + ISP_SAVE_LOAD_RANDOM_SEED);
-		val = (val & ~(0x7 << 28)) | (bayer << 28);
-		writel(val, (u8 *)save_load + ISP_SAVE_LOAD_RANDOM_SEED);
-	}
+	seed = (u32 *)ch->save_load_buf + ISP_SAVE_LOAD_RANDOM_SEED / 4;
+	*seed = (*seed & ~(0x7 << 28)) | (bayer << 28);
 
 	/* 4. Frame dimensions */
-	writel((height << 16) | width, (u8 *)load + ISP_LOAD_INPUT_SIZE);
-	writel((height << 16) | width, (u8 *)load + ISP_LOAD_VALID_SIZE);
-	writel(0, (u8 *)load + ISP_LOAD_VALID_START);
+	load[ISP_LOAD_INPUT_SIZE / 4] = (height << 16) | width;
+	load[ISP_LOAD_VALID_SIZE / 4] = (height << 16) | width;
+	load[ISP_LOAD_VALID_START / 4] = 0;
 
 	/* 5. Speed mode 3, last blank cycle 5, as the vendor driver sets */
-	val = readl((u8 *)load + ISP_LOAD_GLOBAL_CFG1);
-	val &= ~(ISP_CFG1_SPEED_MODE | ISP_CFG1_LAST_BLANK_CYCLE);
-	val |= FIELD_PREP(ISP_CFG1_SPEED_MODE, 3) |
-	       FIELD_PREP(ISP_CFG1_LAST_BLANK_CYCLE, 5);
-	writel(val, (u8 *)load + ISP_LOAD_GLOBAL_CFG1);
+	sun60i_isp_img_update(load, ISP_LOAD_GLOBAL_CFG1,
+			      (u32)~(ISP_CFG1_SPEED_MODE |
+				     ISP_CFG1_LAST_BLANK_CYCLE),
+			      FIELD_PREP(ISP_CFG1_SPEED_MODE, 3) |
+			      FIELD_PREP(ISP_CFG1_LAST_BLANK_CYCLE, 5));
 
 	/* 6. Channel 0: 10-bit input (bits 8:4 = 10) -> 12-bit internal (bits 20:16 = 12) */
-	writel(0x000c00a0, (u8 *)load + ISP_LOAD_CH0_EXPAND_CFG0);
+	load[ISP_LOAD_CH0_EXPAND_CFG0 / 4] = 0x000c00a0;
 
 	/*
 	 * 7. Disable D3D (no reference buffers), enable gamma and the AE, AWB
 	 * and HIST0 statistics the stats buffer carries. The default table
 	 * enables only WB gain (MODULE_BYPASS1 = 0x80).
 	 */
-	val = readl((u8 *)load + ISP_LOAD_MODULE_BYPASS1);
-	val &= ~ISP_MOD1_D3D_EN;
-	val |= ISP_MOD1_GAMMA_EN | ISP_MOD1_AE_EN | ISP_MOD1_AWB_EN |
-	       ISP_MOD1_HIST0_EN;
-	writel(val, (u8 *)load + ISP_LOAD_MODULE_BYPASS1);
+	sun60i_isp_img_update(load, ISP_LOAD_MODULE_BYPASS1,
+			      (u32)~ISP_MOD1_D3D_EN,
+			      ISP_MOD1_GAMMA_EN | ISP_MOD1_AE_EN |
+			      ISP_MOD1_AWB_EN | ISP_MOD1_HIST0_EN);
 
 	/* 7b. Populate 10-bit packed RGB Gamma LUT (gamma ~2.0 via int_sqrt) */
-	{
-		u32 *gamma = (u32 *)((u8 *)load + ISP_LOAD_GAMMA_OFFSET);
-		u32 i;
+	gamma = &load[ISP_LOAD_GAMMA_OFFSET / 4];
+	for (i = 0; i < ISP_GAMMA_TBL_LEN; i++) {
+		u32 v = min_t(u32, int_sqrt(i * 1023), 1023);
 
-		for (i = 0; i < ISP_GAMMA_TBL_LEN; i++) {
-			u32 v = min_t(u32, int_sqrt(i * 1023), 1023);
-
-			gamma[i] = v | (v << 10) | (v << 20);
-		}
+		gamma[i] = v | (v << 10) | (v << 20);
 	}
-
-	/* 8. Clone into second load buffer for ping-pong safety */
-	memcpy(ch->load_buf[1], load, ISP_LOAD_DRAM_SIZE);
 }
 
 static int sun60i_isp_hw_power_on(struct sun60i_isp_dev *isp)
@@ -769,6 +910,10 @@ static void sun60i_isp_stream_stop(struct sun60i_isp_ch *ch)
 		sun60i_isp_hw_power_off(isp);
 	}
 
+	/* ch->streaming is false: the worker cannot make a buffer ready */
+	cancel_work_sync(&ch->params_work);
+	sun60i_isp_params_drop_ready(ch);
+
 	sun60i_isp_tdm_free_ch_bufs(ch);
 }
 
@@ -776,6 +921,7 @@ static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
 {
 	struct sun60i_isp_ch *ch = to_sun60i_isp_ch(sd);
 	struct sun60i_isp_dev *isp = ch->isp;
+	struct sun60i_isp_meta_buf *mbuf;
 	unsigned long flags;
 	u32 val;
 	int ret;
@@ -810,30 +956,38 @@ static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
 			}
 		}
 
+		/*
+		 * Write the defaults, then apply the first queued params
+		 * buffer, if any, before frame 0. The channel interrupt and the
+		 * params worker are not running yet.
+		 */
+		sun60i_isp_init_load_image(ch, ch->format.width,
+					   ch->format.height);
+
 		spin_lock_irqsave(&isp->lock, flags);
-
-		sun60i_isp_init_load_buffer(ch, ch->format.width,
-					    ch->format.height);
-		ch->active_load_idx = 0;
-		ch->params_pending = false;
-		ch->gamma_pending = false;
-
-		/* Apply any pre-queued params buffer before frame 0 */
-		if (!list_empty(&ch->params.buf_list)) {
-			struct sun60i_isp_meta_buf *mbuf;
-			struct sun60i_isp_params_cfg *cfg;
-			bool dummy = false;
-
-			mbuf = list_first_entry(&ch->params.buf_list,
-						struct sun60i_isp_meta_buf, list);
+		mbuf = NULL;
+		if (ch->params.streaming)
+			mbuf = list_first_entry_or_null(&ch->params.buf_list,
+							struct sun60i_isp_meta_buf,
+							list);
+		if (mbuf)
 			list_del(&mbuf->list);
-			cfg = vb2_plane_vaddr(&mbuf->vb.vb2_buf, 0);
-			if (cfg && vb2_get_plane_payload(&mbuf->vb.vb2_buf, 0) >= sizeof(*cfg))
-				sun60i_isp_apply_params(ch->load_buf[0], cfg, &dummy);
+		spin_unlock_irqrestore(&isp->lock, flags);
+
+		if (mbuf) {
+			sun60i_isp_params_apply(ch->load_img, &mbuf->shadow->hw);
 			mbuf->vb.sequence = 0;
 			mbuf->vb.vb2_buf.timestamp = ktime_get_ns();
 			vb2_buffer_done(&mbuf->vb.vb2_buf, VB2_BUF_STATE_DONE);
 		}
+		memcpy(ch->load_buf[0], ch->load_img, ISP_LOAD_DRAM_SIZE);
+
+		spin_lock_irqsave(&isp->lock, flags);
+
+		ch->active_load_idx = 0;
+		ch->retire_load_idx = -1;
+		ch->ready_load_idx = -1;
+		ch->ready_params = NULL;
 
 		/* Configure per-channel base physical addresses (>> 2 shift) */
 		writel(ch->save_dma >> 2, ch->ahb + ISP_AHB_SAVE_ADDR);
@@ -874,6 +1028,9 @@ static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
 
 		spin_unlock_irqrestore(&isp->lock, flags);
 		mutex_unlock(&isp->stream_lock);
+
+		/* Build the next queued params buffer, if any */
+		queue_work(system_highpri_wq, &ch->params_work);
 		return 0;
 	}
 
@@ -1102,32 +1259,16 @@ static int sun60i_isp_meta_queue_setup(struct vb2_queue *q,
 	return 0;
 }
 
-static int sun60i_isp_meta_buf_prepare(struct vb2_buffer *vb)
+static int sun60i_isp_stats_buf_prepare(struct vb2_buffer *vb)
 {
-	unsigned int size = (vb->vb2_queue->type == V4L2_BUF_TYPE_META_OUTPUT) ?
-			    sizeof(struct sun60i_isp_params_cfg) :
-			    sizeof(struct sun60i_isp_stat_buffer);
+	unsigned int size = sizeof(struct sun60i_isp_stat_buffer);
 
 	if (vb2_plane_size(vb, 0) < size)
 		return -EINVAL;
 
-	if (vb->vb2_queue->type == V4L2_BUF_TYPE_META_CAPTURE)
-		vb2_set_plane_payload(vb, 0, size);
+	vb2_set_plane_payload(vb, 0, size);
 
 	return 0;
-}
-
-static void sun60i_isp_params_buf_queue(struct vb2_buffer *vb)
-{
-	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
-	struct sun60i_isp_meta_buf *mbuf =
-		container_of(vbuf, struct sun60i_isp_meta_buf, vb);
-	struct sun60i_isp_ch *ch = vb2_get_drv_priv(vb->vb2_queue);
-	unsigned long flags;
-
-	spin_lock_irqsave(&ch->isp->lock, flags);
-	list_add_tail(&mbuf->list, &ch->params.buf_list);
-	spin_unlock_irqrestore(&ch->isp->lock, flags);
 }
 
 static void sun60i_isp_stats_buf_queue(struct vb2_buffer *vb)
@@ -1143,34 +1284,157 @@ static void sun60i_isp_stats_buf_queue(struct vb2_buffer *vb)
 	spin_unlock_irqrestore(&ch->isp->lock, flags);
 }
 
-static void sun60i_isp_meta_stop_streaming(struct vb2_queue *q)
+static void sun60i_isp_meta_return_all(struct sun60i_isp_ch *ch,
+				       struct list_head *head)
 {
-	struct sun60i_isp_ch *ch = vb2_get_drv_priv(q);
-	struct list_head *head = (q->type == V4L2_BUF_TYPE_META_OUTPUT) ?
-				 &ch->params.buf_list : &ch->stats.buf_list;
 	struct sun60i_isp_meta_buf *mbuf, *tmp;
 	unsigned long flags;
+	LIST_HEAD(bufs);
 
 	spin_lock_irqsave(&ch->isp->lock, flags);
-	list_for_each_entry_safe(mbuf, tmp, head, list) {
+	list_splice_init(head, &bufs);
+	spin_unlock_irqrestore(&ch->isp->lock, flags);
+
+	list_for_each_entry_safe(mbuf, tmp, &bufs, list) {
 		list_del(&mbuf->list);
 		vb2_buffer_done(&mbuf->vb.vb2_buf, VB2_BUF_STATE_ERROR);
 	}
+}
+
+static void sun60i_isp_stats_stop_streaming(struct vb2_queue *q)
+{
+	struct sun60i_isp_ch *ch = vb2_get_drv_priv(q);
+
+	sun60i_isp_meta_return_all(ch, &ch->stats.buf_list);
+}
+
+static int sun60i_isp_params_buf_init(struct vb2_buffer *vb)
+{
+	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
+	struct sun60i_isp_meta_buf *mbuf =
+		container_of(vbuf, struct sun60i_isp_meta_buf, vb);
+
+	mbuf->shadow = kvzalloc_obj(*mbuf->shadow);
+	if (!mbuf->shadow)
+		return -ENOMEM;
+
+	return 0;
+}
+
+static void sun60i_isp_params_buf_cleanup(struct vb2_buffer *vb)
+{
+	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
+	struct sun60i_isp_meta_buf *mbuf =
+		container_of(vbuf, struct sun60i_isp_meta_buf, vb);
+
+	kvfree(mbuf->shadow);
+	mbuf->shadow = NULL;
+}
+
+/*
+ * Copy the params buffer into a kernel shadow and validate it there, so that
+ * userspace cannot change it after the check, as rkisp1 does in
+ * rkisp1_params_prepare_ext_params(). The load-buffer values are computed
+ * here too, so that applying them later is a plain copy.
+ */
+static int sun60i_isp_params_buf_prepare(struct vb2_buffer *vb)
+{
+	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
+	struct sun60i_isp_meta_buf *mbuf =
+		container_of(vbuf, struct sun60i_isp_meta_buf, vb);
+	struct sun60i_isp_params_shadow *shadow = mbuf->shadow;
+	struct sun60i_isp_ch *ch = vb2_get_drv_priv(vb->vb2_queue);
+	size_t size = sizeof(shadow->cfg);
+	void *vaddr;
+	int ret;
+
+	if (vb2_get_plane_payload(vb, 0) < size) {
+		dev_dbg(ch->isp->dev, "params size %lu, expected %zu\n",
+			vb2_get_plane_payload(vb, 0), size);
+		return -EINVAL;
+	}
+
+	vaddr = vb2_plane_vaddr(vb, 0);
+	if (!vaddr)
+		return -EINVAL;
+
+	memcpy(&shadow->cfg, vaddr, size);
+
+	ret = sun60i_isp_params_validate(&shadow->cfg);
+	if (ret) {
+		dev_dbg(ch->isp->dev, "invalid params buffer\n");
+		return ret;
+	}
+
+	sun60i_isp_params_compute(&shadow->cfg, &shadow->hw);
+
+	return 0;
+}
+
+static void sun60i_isp_params_buf_queue(struct vb2_buffer *vb)
+{
+	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
+	struct sun60i_isp_meta_buf *mbuf =
+		container_of(vbuf, struct sun60i_isp_meta_buf, vb);
+	struct sun60i_isp_ch *ch = vb2_get_drv_priv(vb->vb2_queue);
+	unsigned long flags;
+	bool kick;
+
+	spin_lock_irqsave(&ch->isp->lock, flags);
+	list_add_tail(&mbuf->list, &ch->params.buf_list);
+	kick = ch->streaming;
 	spin_unlock_irqrestore(&ch->isp->lock, flags);
+
+	if (kick)
+		queue_work(system_highpri_wq, &ch->params_work);
+}
+
+static int sun60i_isp_params_start_streaming(struct vb2_queue *q,
+					     unsigned int count)
+{
+	struct sun60i_isp_ch *ch = vb2_get_drv_priv(q);
+	unsigned long flags;
+
+	spin_lock_irqsave(&ch->isp->lock, flags);
+	ch->params.streaming = true;
+	spin_unlock_irqrestore(&ch->isp->lock, flags);
+
+	queue_work(system_highpri_wq, &ch->params_work);
+
+	return 0;
+}
+
+static void sun60i_isp_params_stop_streaming(struct vb2_queue *q)
+{
+	struct sun60i_isp_ch *ch = vb2_get_drv_priv(q);
+	unsigned long flags;
+
+	spin_lock_irqsave(&ch->isp->lock, flags);
+	ch->params.streaming = false;
+	spin_unlock_irqrestore(&ch->isp->lock, flags);
+
+	/* params.streaming is false: the worker cannot make a buffer ready */
+	cancel_work_sync(&ch->params_work);
+	sun60i_isp_params_drop_ready(ch);
+
+	sun60i_isp_meta_return_all(ch, &ch->params.buf_list);
 }
 
 static const struct vb2_ops sun60i_isp_params_vb2_ops = {
 	.queue_setup = sun60i_isp_meta_queue_setup,
-	.buf_prepare = sun60i_isp_meta_buf_prepare,
+	.buf_init = sun60i_isp_params_buf_init,
+	.buf_cleanup = sun60i_isp_params_buf_cleanup,
+	.buf_prepare = sun60i_isp_params_buf_prepare,
 	.buf_queue = sun60i_isp_params_buf_queue,
-	.stop_streaming = sun60i_isp_meta_stop_streaming,
+	.start_streaming = sun60i_isp_params_start_streaming,
+	.stop_streaming = sun60i_isp_params_stop_streaming,
 };
 
 static const struct vb2_ops sun60i_isp_stats_vb2_ops = {
 	.queue_setup = sun60i_isp_meta_queue_setup,
-	.buf_prepare = sun60i_isp_meta_buf_prepare,
+	.buf_prepare = sun60i_isp_stats_buf_prepare,
 	.buf_queue = sun60i_isp_stats_buf_queue,
-	.stop_streaming = sun60i_isp_meta_stop_streaming,
+	.stop_streaming = sun60i_isp_stats_stop_streaming,
 };
 
 static int sun60i_isp_register_meta_node(struct sun60i_isp_ch *ch,
@@ -1295,17 +1559,15 @@ static const struct v4l2_subdev_internal_ops sun60i_isp_internal_ops = {
 static void sun60i_isp_free_ch_dma(struct sun60i_isp_ch *ch)
 {
 	struct device *dev = ch->isp->dev;
+	unsigned int i;
 
 	sun60i_isp_tdm_free_ch_bufs(ch);
-	if (ch->load_buf[0]) {
-		dma_free_coherent(dev, ISP_LOAD_DRAM_SIZE, ch->load_buf[0],
-				  ch->load_dma[0]);
-		ch->load_buf[0] = NULL;
-	}
-	if (ch->load_buf[1]) {
-		dma_free_coherent(dev, ISP_LOAD_DRAM_SIZE, ch->load_buf[1],
-				  ch->load_dma[1]);
-		ch->load_buf[1] = NULL;
+	for (i = 0; i < SUN60I_ISP_LOAD_BUF_NUM; i++) {
+		if (!ch->load_buf[i])
+			continue;
+		dma_free_coherent(dev, ISP_LOAD_DRAM_SIZE, ch->load_buf[i],
+				  ch->load_dma[i]);
+		ch->load_buf[i] = NULL;
 	}
 	if (ch->save_buf) {
 		dma_free_coherent(dev, ISP_SAVE_DRAM_SIZE, ch->save_buf,
@@ -1326,6 +1588,7 @@ static int sun60i_isp_setup_channel(struct platform_device *pdev,
 	struct device *dev = isp->dev;
 	struct sun60i_isp_ch *ch = &isp->ch[id];
 	struct fwnode_handle *fwnode = NULL;
+	unsigned int i;
 	int ret;
 
 	ch->isp = isp;
@@ -1335,6 +1598,7 @@ static int sun60i_isp_setup_channel(struct platform_device *pdev,
 	mutex_init(&ch->stats.lock);
 	INIT_LIST_HEAD(&ch->params.buf_list);
 	INIT_LIST_HEAD(&ch->stats.buf_list);
+	INIT_WORK(&ch->params_work, sun60i_isp_params_work);
 
 	if (id == 0) {
 		fwnode = dev_fwnode(dev);
@@ -1368,16 +1632,17 @@ static int sun60i_isp_setup_channel(struct platform_device *pdev,
 		return dev_err_probe(dev, ret, "failed to request isp ch%u irq\n", id);
 	}
 
-	ch->load_buf[0] = dma_alloc_coherent(dev, ISP_LOAD_DRAM_SIZE,
-					     &ch->load_dma[0], GFP_KERNEL);
-	ch->load_buf[1] = dma_alloc_coherent(dev, ISP_LOAD_DRAM_SIZE,
-					     &ch->load_dma[1], GFP_KERNEL);
+	for (i = 0; i < SUN60I_ISP_LOAD_BUF_NUM; i++)
+		ch->load_buf[i] = dma_alloc_coherent(dev, ISP_LOAD_DRAM_SIZE,
+						     &ch->load_dma[i],
+						     GFP_KERNEL);
+	ch->load_img = devm_kmalloc(dev, ISP_LOAD_DRAM_SIZE, GFP_KERNEL);
 	ch->save_buf = dma_alloc_coherent(dev, ISP_SAVE_DRAM_SIZE,
 					  &ch->save_dma, GFP_KERNEL);
 	ch->save_load_buf = dma_alloc_coherent(dev, ISP_SAVE_LOAD_DRAM_SIZE,
 					       &ch->save_load_dma, GFP_KERNEL);
-	if (!ch->load_buf[0] || !ch->load_buf[1] ||
-	    !ch->save_buf || !ch->save_load_buf) {
+	if (!ch->load_buf[0] || !ch->load_buf[1] || !ch->load_buf[2] ||
+	    !ch->load_img || !ch->save_buf || !ch->save_load_buf) {
 		if (id > 0)
 			fwnode_handle_put(fwnode);
 		sun60i_isp_free_ch_dma(ch);
