@@ -520,10 +520,13 @@ static void sun6i_csi_capture_state_complete(struct sun6i_csi_device *csi_dev)
 		vb2_buffer->timestamp = ktime_get_ns();
 		csi_buffer->v4l2_buffer.sequence = state->sequence;
 
-		vb2_buffer_done(vb2_buffer, VB2_BUF_STATE_DONE);
+		vb2_buffer_done(vb2_buffer, state->error ?
+				VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
 
 		state->complete = NULL;
 	}
+
+	state->error = false;
 
 complete:
 	spin_unlock_irqrestore(&state->lock, flags);
@@ -536,6 +539,21 @@ void sun6i_csi_capture_frame_done(struct sun6i_csi_device *csi_dev)
 
 	spin_lock_irqsave(&state->lock, flags);
 	state->sequence++;
+	spin_unlock_irqrestore(&state->lock, flags);
+}
+
+/*
+ * A DMA error hit the frame being captured: its buffer is returned with
+ * VB2_BUF_STATE_ERROR when it completes, as rp1-cfe does for frames with
+ * errors.
+ */
+void sun6i_csi_capture_frame_error(struct sun6i_csi_device *csi_dev)
+{
+	struct sun6i_csi_capture_state *state = &csi_dev->capture.state;
+	unsigned long flags;
+
+	spin_lock_irqsave(&state->lock, flags);
+	state->error = true;
 	spin_unlock_irqrestore(&state->lock, flags);
 }
 
@@ -610,6 +628,7 @@ static int sun6i_csi_capture_start_streaming(struct vb2_queue *queue,
 	int ret;
 
 	state->sequence = 0;
+	state->error = false;
 
 	ret = video_device_pipeline_alloc_start(video_dev);
 	if (ret < 0)

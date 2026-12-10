@@ -6,6 +6,7 @@
 #include <linux/atomic.h>
 #include <linux/bitfield.h>
 #include <linux/clk.h>
+#include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
@@ -45,13 +46,71 @@
 #define SUN55I_A523_CSI_CCU_MCSI_VIPP1_CLK_EN	BIT(9)
 #define SUN55I_A523_CSI_CCU_MCSI_POST_CLK_EN	BIT(16)
 
+#define SUN55I_A523_CSI_DMA_CH0_EN		0x200
+#define SUN55I_A523_CSI_DMA_EN			BIT(0)
+
 #define SUN55I_A523_CSI_DMA_CH0_INT_EN		0x250
 #define SUN55I_A523_CSI_DMA_CH0_INT_STA		0x254
 
+/* CSIC_DMA_CH0_INT_EN/STA bits (A733 user manual 16.1.14.36/37) */
+#define SUN55I_A523_CSI_DMA_INT_CAPTURE_DONE	BIT(0)
 #define SUN55I_A523_CSI_DMA_INT_FRAME_DONE      BIT(1)
+#define SUN55I_A523_CSI_DMA_INT_FIFO_OF		BIT(2)
+#define SUN55I_A523_CSI_DMA_INT_LI_OF		BIT(6)
 #define SUN55I_A523_CSI_DMA_INT_VSYNC_TRIG	BIT(7)
-#define SUN55I_A523_CSI_DMA_INT_VIDEO		0x002f00c7
+#define SUN55I_A523_CSI_DMA_INT_FRM_LOST	BIT(15)
+#define SUN55I_A523_CSI_DMA_INT_LBC_HBLKMIN	BIT(16)
+#define SUN55I_A523_CSI_DMA_INT_ADDR_UNDERFLOW	BIT(17)
+#define SUN55I_A523_CSI_DMA_INT_ADDR_OVERFLOW	BIT(18)
+#define SUN55I_A523_CSI_DMA_INT_PIXEL_MISS	BIT(19)
+#define SUN55I_A523_CSI_DMA_INT_PIXEL_REDUNDANT	BIT(20)
+#define SUN55I_A523_CSI_DMA_INT_LINE_MISS	BIT(21)
+#define SUN55I_A523_CSI_DMA_INT_LINE_REDUNDANT	BIT(22)
+#define SUN55I_A523_CSI_DMA_INT_LACK_HBLANK	BIT(23)
 #define SUN55I_A523_CSI_DMA_INT_ALL		0xffffffff
+
+/* Errors that need a DMA restart, as the vendor __sunxi_bk_reset() */
+#define SUN55I_A523_CSI_DMA_INT_RESET \
+	(SUN55I_A523_CSI_DMA_INT_FIFO_OF | SUN55I_A523_CSI_DMA_INT_LI_OF)
+
+#define SUN55I_A523_CSI_DMA_INT_VIDEO \
+	(SUN55I_A523_CSI_DMA_INT_CAPTURE_DONE | \
+	 SUN55I_A523_CSI_DMA_INT_FRAME_DONE | \
+	 SUN55I_A523_CSI_DMA_INT_VSYNC_TRIG | \
+	 SUN55I_A523_CSI_DMA_INT_ERRORS)
+
+#define SUN55I_A523_CSI_DMA_CH0_FRM_LOST_CNT	0x208
+#define SUN55I_A523_CSI_DMA_FRM_LOST_CNT_EN	BIT(31)
+#define SUN55I_A523_CSI_DMA_FRM_LOST_CNT	GENMASK(7, 0)
+
+static const struct {
+	u32 mask;
+	const char *name;
+} sun55i_a523_csi_dma_errors[] = {
+	{ SUN55I_A523_CSI_DMA_INT_FIFO_OF, "fifo_overflow" },
+	{ SUN55I_A523_CSI_DMA_INT_LI_OF, "line_info_overflow" },
+	{ SUN55I_A523_CSI_DMA_INT_FRM_LOST, "frame_lost" },
+	{ SUN55I_A523_CSI_DMA_INT_ADDR_UNDERFLOW, "addr_underflow" },
+	{ SUN55I_A523_CSI_DMA_INT_ADDR_OVERFLOW, "addr_overflow" },
+	{ SUN55I_A523_CSI_DMA_INT_PIXEL_MISS, "pixel_miss" },
+	{ SUN55I_A523_CSI_DMA_INT_PIXEL_REDUNDANT, "pixel_redundant" },
+	{ SUN55I_A523_CSI_DMA_INT_LINE_MISS, "line_miss" },
+	{ SUN55I_A523_CSI_DMA_INT_LINE_REDUNDANT, "line_redundant" },
+	{ SUN55I_A523_CSI_DMA_INT_LACK_HBLANK, "lack_hblank" },
+};
+
+#define SUN55I_A523_CSI_DMA_NUM_ERRORS	ARRAY_SIZE(sun55i_a523_csi_dma_errors)
+
+#define SUN55I_A523_CSI_DMA_INT_ERRORS \
+	(SUN55I_A523_CSI_DMA_INT_FIFO_OF | SUN55I_A523_CSI_DMA_INT_LI_OF | \
+	 SUN55I_A523_CSI_DMA_INT_FRM_LOST | \
+	 SUN55I_A523_CSI_DMA_INT_ADDR_UNDERFLOW | \
+	 SUN55I_A523_CSI_DMA_INT_ADDR_OVERFLOW | \
+	 SUN55I_A523_CSI_DMA_INT_PIXEL_MISS | \
+	 SUN55I_A523_CSI_DMA_INT_PIXEL_REDUNDANT | \
+	 SUN55I_A523_CSI_DMA_INT_LINE_MISS | \
+	 SUN55I_A523_CSI_DMA_INT_LINE_REDUNDANT | \
+	 SUN55I_A523_CSI_DMA_INT_LACK_HBLANK)
 
 struct sun55i_a523_csi {
 	void __iomem		*ccu_base;
@@ -70,6 +129,13 @@ struct sun55i_a523_csi {
 	struct clk		*clock_top;
 	struct clk		*clock_mbus;
 	struct reset_control	*reset;
+
+	/* DMA error counters, index of sun55i_a523_csi_dma_errors[] */
+	unsigned long		errors[SUN55I_A523_CSI_DMA_NUM_ERRORS];
+	/* Frames dropped by the DMA (FRM_LOST_CNT, added up at stop) */
+	unsigned long		frames_lost;
+	unsigned long		dma_resets;
+	struct dentry		*debugfs_dir;
 };
 
 static irqreturn_t
@@ -80,18 +146,46 @@ sun55i_a523_csi_interrupt(int irq, void *private)
 	u32 ch_off = a523->dma_ch_off;
 	u32 status;
 
+	unsigned int i;
+
 	status = readl(a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_INT_STA);
 	if (!status)
 		return IRQ_NONE;
+
+	writel(status, a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_INT_STA);
+	readl(a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_INT_STA);
+
+	/*
+	 * Count the exceptions (A733 user manual 16.1.6.6) and mark the frame
+	 * being captured as bad. A FIFO or line information FIFO overflow
+	 * stops the DMA: restart it, as the vendor driver does
+	 * (__sunxi_bk_reset()).
+	 */
+	if (unlikely(status & SUN55I_A523_CSI_DMA_INT_ERRORS)) {
+		for (i = 0; i < SUN55I_A523_CSI_DMA_NUM_ERRORS; i++)
+			if (status & sun55i_a523_csi_dma_errors[i].mask)
+				a523->errors[i]++;
+
+		sun6i_csi_capture_frame_error(csi_dev);
+
+		if (status & SUN55I_A523_CSI_DMA_INT_RESET) {
+			void __iomem *en = a523->dma_base + ch_off +
+					   SUN55I_A523_CSI_DMA_CH0_EN;
+
+			writel(readl(en) & ~SUN55I_A523_CSI_DMA_EN, en);
+			writel(readl(en) | SUN55I_A523_CSI_DMA_EN, en);
+			a523->dma_resets++;
+			dev_warn_ratelimited(csi_dev->dev,
+					     "DMA overflow (0x%08x), restarted\n",
+					     status);
+		}
+	}
 
 	if (status & SUN55I_A523_CSI_DMA_INT_FRAME_DONE)
 		sun6i_csi_capture_frame_done(csi_dev);
 
 	if (status & SUN55I_A523_CSI_DMA_INT_VSYNC_TRIG)
 		sun6i_csi_capture_sync(csi_dev);
-
-	writel(status, a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_INT_STA);
-	readl(a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_INT_STA);
 
 	return IRQ_HANDLED;
 }
@@ -105,6 +199,11 @@ static void sun55i_a523_csi_irq_enable(struct sun6i_csi_device *csi_dev)
 	value = readl(a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_INT_EN);
 	value |= SUN55I_A523_CSI_DMA_INT_VIDEO;
 	writel(value, a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_INT_EN);
+
+	/* Count the frames the DMA drops (cleared while the enable is 0) */
+	writel(0, a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_FRM_LOST_CNT);
+	writel(SUN55I_A523_CSI_DMA_FRM_LOST_CNT_EN,
+	       a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_FRM_LOST_CNT);
 }
 
 static void sun55i_a523_csi_irq_disable(struct sun6i_csi_device *csi_dev)
@@ -116,6 +215,11 @@ static void sun55i_a523_csi_irq_disable(struct sun6i_csi_device *csi_dev)
 	value = readl(a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_INT_EN);
 	value &= ~SUN55I_A523_CSI_DMA_INT_ALL;
 	writel(value, a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_INT_EN);
+
+	value = readl(a523->dma_base + ch_off +
+		      SUN55I_A523_CSI_DMA_CH0_FRM_LOST_CNT);
+	a523->frames_lost += FIELD_GET(SUN55I_A523_CSI_DMA_FRM_LOST_CNT, value);
+	writel(0, a523->dma_base + ch_off + SUN55I_A523_CSI_DMA_CH0_FRM_LOST_CNT);
 }
 
 static void sun55i_a523_csi_irq_clear(struct sun6i_csi_device *csi_dev)
@@ -135,6 +239,7 @@ sun55i_a523_csi_resources_setup(struct sun6i_csi_device *csi_dev,
 	struct sun55i_a523_csi *a523;
 	struct device *dev = csi_dev->dev;
 	struct resource *res;
+	unsigned int i;
 	int ret;
 	int irq;
 
@@ -214,12 +319,25 @@ sun55i_a523_csi_resources_setup(struct sun6i_csi_device *csi_dev,
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to request DMA IRQ\n");
 
+	/* Error counters for tests, as rkisp1-debug.c */
+	a523->debugfs_dir = debugfs_create_dir(dev_name(dev), NULL);
+	for (i = 0; i < SUN55I_A523_CSI_DMA_NUM_ERRORS; i++)
+		debugfs_create_ulong(sun55i_a523_csi_dma_errors[i].name, 0444,
+				     a523->debugfs_dir, &a523->errors[i]);
+	debugfs_create_ulong("frames_lost", 0444, a523->debugfs_dir,
+			     &a523->frames_lost);
+	debugfs_create_ulong("dma_resets", 0444, a523->debugfs_dir,
+			     &a523->dma_resets);
+
 	return 0;
 }
 
 static void
 sun55i_a523_csi_resources_cleanup(struct sun6i_csi_device *csi_dev)
 {
+	struct sun55i_a523_csi *a523 = csi_dev->priv;
+
+	debugfs_remove_recursive(a523->debugfs_dir);
 }
 
 static atomic_t sun55i_a523_csi_ccu_refcount = ATOMIC_INIT(0);
@@ -514,8 +632,6 @@ sun55i_a523_csi_buffer_configure(struct sun6i_csi_device *csi_dev,
 #define SUN55I_A523_CSI_DMA_TOP_EN		0x000
 #define SUN55I_A523_CSI_DMA_MUL_CH_CFG		0x004
 #define SUN55I_A523_CSI_DMA_MUL_CH_EN		BIT(0)
-#define SUN55I_A523_CSI_DMA_CH0_EN		0x200
-#define SUN55I_A523_CSI_DMA_EN			BIT(0)
 
 #define SUN55I_A523_CSI_PRS_CAP			0x00c
 #define SUN55I_A523_CSI_PRS_EN_MCSI		0x80008003
