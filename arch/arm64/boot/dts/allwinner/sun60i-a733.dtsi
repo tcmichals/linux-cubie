@@ -1123,6 +1123,8 @@
 			assigned-clock-rates = <1080000000>, <540000000>;
 			resets = <&ccu RST_BUS_CSI>;
 			power-domains = <&pck600 PD_VI>;
+			#address-cells = <1>;
+			#size-cells = <0>;
 			status = "disabled";
 
 			ports {
@@ -1139,6 +1141,8 @@
 			};
 
 			isp_ch1: channel@1 {
+				reg = <1>;
+
 				ports {
 					#address-cells = <1>;
 					#size-cells = <0>;
