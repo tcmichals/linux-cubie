@@ -505,12 +505,22 @@ static void sun6i_csi_capture_state_complete(struct sun6i_csi_device *csi_dev)
 
 	spin_lock_irqsave(&state->lock, flags);
 
-	if (!state->pending)
+	/*
+	 * A frame starts: it gets the number of frames completed so far as
+	 * its sequence. Without a pending buffer, the DMA writes the new frame
+	 * over the current buffer again.
+	 */
+	if (!state->pending) {
+		if (state->current)
+			state->current->v4l2_buffer.sequence = state->sequence;
+		state->error = false;
 		goto complete;
+	}
 
 	state->complete = state->current;
 	state->current = state->pending;
 	state->pending = NULL;
+	state->current->v4l2_buffer.sequence = state->sequence;
 
 	if (state->complete) {
 		struct sun6i_csi_buffer *csi_buffer = state->complete;
@@ -518,7 +528,6 @@ static void sun6i_csi_capture_state_complete(struct sun6i_csi_device *csi_dev)
 			&csi_buffer->v4l2_buffer.vb2_buf;
 
 		vb2_buffer->timestamp = ktime_get_ns();
-		csi_buffer->v4l2_buffer.sequence = state->sequence;
 
 		vb2_buffer_done(vb2_buffer, state->error ?
 				VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
