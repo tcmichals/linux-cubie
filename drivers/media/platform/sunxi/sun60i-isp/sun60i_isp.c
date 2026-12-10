@@ -563,18 +563,25 @@ static void sun60i_isp_init_load_buffer(struct sun60i_isp_ch *ch,
 	writel((height << 16) | width, (u8 *)load + ISP_LOAD_VALID_SIZE);
 	writel(0, (u8 *)load + ISP_LOAD_VALID_START);
 
-	/* 5. Speed mode 3, blank cycle 5 */
+	/* 5. Speed mode 3, last blank cycle 5, as the vendor driver sets */
 	val = readl((u8 *)load + ISP_LOAD_GLOBAL_CFG1);
-	val = (val & ~((0x3 << 4) | (0x7f << 8))) | (3 << 4) | (5 << 8);
+	val &= ~(ISP_CFG1_SPEED_MODE | ISP_CFG1_LAST_BLANK_CYCLE);
+	val |= FIELD_PREP(ISP_CFG1_SPEED_MODE, 3) |
+	       FIELD_PREP(ISP_CFG1_LAST_BLANK_CYCLE, 5);
 	writel(val, (u8 *)load + ISP_LOAD_GLOBAL_CFG1);
 
 	/* 6. Channel 0: 10-bit input (bits 8:4 = 10) -> 12-bit internal (bits 20:16 = 12) */
 	writel(0x000c00a0, (u8 *)load + ISP_LOAD_CH0_EXPAND_CFG0);
 
-	/* 7. Clear D3D enable and enable Gamma + AE statistics (AWB is enabled in default table) */
+	/*
+	 * 7. Disable D3D (no reference buffers), enable gamma and the AE, AWB
+	 * and HIST0 statistics the stats buffer carries. The default table
+	 * enables only WB gain (MODULE_BYPASS1 = 0x80).
+	 */
 	val = readl((u8 *)load + ISP_LOAD_MODULE_BYPASS1);
-	val &= ~BIT(5);
-	val |= ISP_MOD1_GAMMA_EN | ISP_MOD1_AE_EN;
+	val &= ~ISP_MOD1_D3D_EN;
+	val |= ISP_MOD1_GAMMA_EN | ISP_MOD1_AE_EN | ISP_MOD1_AWB_EN |
+	       ISP_MOD1_HIST0_EN;
 	writel(val, (u8 *)load + ISP_LOAD_MODULE_BYPASS1);
 
 	/* 7b. Populate 10-bit packed RGB Gamma LUT (gamma ~2.0 via int_sqrt) */
