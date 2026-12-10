@@ -1292,7 +1292,11 @@ static int sun60i_isp_enum_frame_size(struct v4l2_subdev *sd,
 				      struct v4l2_subdev_state *state,
 				      struct v4l2_subdev_frame_size_enum *fse)
 {
-	if (fse->index > 0 || sun60i_isp_is_meta_pad(fse->pad))
+	/* The params and stats pads carry no frame size, as rkisp1 */
+	if (sun60i_isp_is_meta_pad(fse->pad))
+		return -ENOTTY;
+
+	if (fse->index > 0)
 		return -EINVAL;
 
 	if (fse->pad == SUN60I_ISP_PAD_SINK) {
