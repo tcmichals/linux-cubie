@@ -175,8 +175,22 @@ sun55i_a523_csi_interrupt(int irq, void *private)
 	 * driver does (__sunxi_bk_reset()).
 	 */
 	if (unlikely(status & SUN55I_A523_CSI_DMA_INT_ERRORS)) {
+		u32 count = status;
+
+		/*
+		 * A frame that starts while no buffer is queued has no new
+		 * address either: the DMA raises the address underflow and
+		 * writes the frame over the current buffer again. That frame is
+		 * counted in frames_no_buffer (the consumer held every buffer),
+		 * so addr_underflow counts only frames that started while an
+		 * address was programmed, which the DMA did not take.
+		 */
+		if ((status & SUN55I_A523_CSI_DMA_INT_ADDR_UNDERFLOW) &&
+		    !sun6i_csi_capture_buffer_pending(csi_dev))
+			count &= ~SUN55I_A523_CSI_DMA_INT_ADDR_UNDERFLOW;
+
 		for (i = 0; i < SUN55I_A523_CSI_DMA_NUM_ERRORS; i++)
-			if (status & sun55i_a523_csi_dma_errors[i].mask)
+			if (count & sun55i_a523_csi_dma_errors[i].mask)
 				a523->errors[i]++;
 
 		if (status & SUN55I_A523_CSI_DMA_INT_BAD_FRAME)

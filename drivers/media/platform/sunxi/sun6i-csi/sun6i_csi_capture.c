@@ -569,6 +569,23 @@ void sun6i_csi_capture_frame_error(struct sun6i_csi_device *csi_dev)
 	spin_unlock_irqrestore(&state->lock, flags);
 }
 
+/*
+ * Whether the address of a buffer is programmed for the next frame. A frame
+ * that starts without one is counted in no_buffer when it starts.
+ */
+bool sun6i_csi_capture_buffer_pending(struct sun6i_csi_device *csi_dev)
+{
+	struct sun6i_csi_capture_state *state = &csi_dev->capture.state;
+	unsigned long flags;
+	bool pending;
+
+	spin_lock_irqsave(&state->lock, flags);
+	pending = state->pending;
+	spin_unlock_irqrestore(&state->lock, flags);
+
+	return pending;
+}
+
 void sun6i_csi_capture_sync(struct sun6i_csi_device *csi_dev)
 {
 	sun6i_csi_capture_state_complete(csi_dev);
