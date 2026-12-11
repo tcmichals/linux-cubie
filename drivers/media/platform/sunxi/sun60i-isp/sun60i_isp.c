@@ -929,17 +929,25 @@ static void sun60i_isp_init_stat_windows(struct sun60i_isp_ch *ch, u32 *load,
 	/*
 	 * AWB from the raw data after lens shading (ST_LSC), the tap AE and
 	 * HIST0 use, instead of the default ST_LTM after PLTM, a block the
-	 * driver does not enable. The AE shift of the default table (4) gives
-	 * 12-bit means at ST_LSC, the AWB shift (4) too. A histogram has 256
-	 * bins: the vendor library shifts it 4 bits more than AE at the same
-	 * tap (isp_manage.c: st_msc - 8 against st_msc - 12), 8 here.
+	 * driver does not enable.
+	 *
+	 * Shifts: the vendor library sets them from the data width at the tap
+	 * (isp_manage.c): AE and AWB st_msc - 12, HIST st_msc - 8. The
+	 * pipeline is 12 bits wide here (step 6), so AE and AWB give 12-bit
+	 * means with shift 0 and HIST0 gives 256 bins with shift 4. The
+	 * default table (AE and AWB 4) is for a 16-bit tap: on the A733 it
+	 * gave 8-bit AE means and only 16 used histogram bins.
 	 */
 	sun60i_isp_img_update(load, ISP_LOAD_STAT_SRC,
 			      (u32)~ISP_STAT_SRC_AWB_SEL,
 			      FIELD_PREP(ISP_STAT_SRC_AWB_SEL,
 					 ISP_STAT_AWB_SEL_LSC));
+	sun60i_isp_img_update(load, ISP_LOAD_AE_CFG, (u32)~ISP_AE_SHIFT0,
+			      FIELD_PREP(ISP_AE_SHIFT0, 0));
+	sun60i_isp_img_update(load, ISP_LOAD_AWB_CFG, (u32)~ISP_STAT_SHIFT,
+			      FIELD_PREP(ISP_STAT_SHIFT, 0));
 	sun60i_isp_img_update(load, ISP_LOAD_HIST0_CFG, (u32)~ISP_STAT_SHIFT,
-			      FIELD_PREP(ISP_STAT_SHIFT, 8));
+			      FIELD_PREP(ISP_STAT_SHIFT, 4));
 
 	dev_dbg(ch->isp->dev,
 		"ch%u stats: AE %ux%u windows, AWB %ux%u windows, HIST0 %ux%u\n",
