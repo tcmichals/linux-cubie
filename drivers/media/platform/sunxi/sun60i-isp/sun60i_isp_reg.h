@@ -108,6 +108,22 @@
 #define ISP_LOAD_VALID_START		0x0128
 #define ISP_LOAD_MODULE_BYPASS0		0x0130
 #define ISP_LOAD_MODULE_BYPASS1		0x0134
+
+/*
+ * Statistics source select (vendor libisp bsp_isp_set_ae_src(),
+ * bsp_isp_set_awb_src(), bsp_isp_set_hist_src()). The taps are named in the
+ * Allwinner Linux ISP guide 3.8.2: AE 0 ST_FEMSC, 1 ST_LSC, 2 ST_CNR,
+ * 3 ST_DRC, 4 ST_CSC; HIST 0 ST_LSC, 1 ST_CNR, 2 ST_DRC, 3 ST_CSC; AWB
+ * 0 ST_LSC (raw, after lens shading), 1 ST_LTM (RGB, after PLTM).
+ */
+#define ISP_LOAD_STAT_SRC		0x013c
+#define ISP_STAT_SRC_AE_MODE		GENMASK(1, 0)
+#define ISP_STAT_SRC_AE_SEL		GENMASK(6, 4)
+#define ISP_STAT_SRC_AWB_SEL		BIT(8)
+#define ISP_STAT_SRC_AF_SEL		BIT(12)
+#define ISP_STAT_SRC_HIST0_SEL		GENMASK(17, 16)
+#define ISP_STAT_SRC_HIST1_SEL		GENMASK(21, 20)
+#define ISP_STAT_AWB_SEL_LSC		0
 #define ISP_LOAD_SOC_CFG		0x0160
 #define ISP_LOAD_VIN_CFG0		0x0170
 #define ISP_LOAD_CH0_EXPAND_CFG0	0x0198
@@ -136,6 +152,50 @@
 #define ISP_MOD1_AFS_EN			BIT(27)
 #define ISP_MOD1_HIST0_EN		BIT(28)
 #define ISP_MOD1_HIST1_EN		BIT(29)
+
+/*
+ * Statistics windows in the load image (isp600_reg_cfg.h ISP_AE_REG_OFS,
+ * ISP_AWB_REG_OFS, ISP_HIST_REG_OFS; fields from vendor libisp
+ * bsp_isp_set_ae_win(), bsp_isp_set_awb_win(), bsp_isp_set_hist_win() and
+ * bsp_isp_set_awb_satur_lim()). AE has a fixed grid of 24 x 18 windows and
+ * AWB one of 32 x 24; the registers give the size of one window and the
+ * start of the grid. HIST counts one window given by its start and size.
+ */
+#define ISP_STAT_WIN_HSTART		GENMASK(12, 0)
+#define ISP_STAT_WIN_VSTART		GENMASK(28, 16)
+#define ISP_STAT_WIN_WIDTH		GENMASK(7, 0)
+#define ISP_STAT_WIN_HEIGHT		GENMASK(23, 16)
+#define ISP_STAT_SHIFT			GENMASK(3, 0)
+
+#define ISP_LOAD_AE_WIN_START		0x0650
+#define ISP_LOAD_AE_WIN_SIZE		0x0654
+#define ISP_LOAD_AE_CFG			0x0658
+#define ISP_AE_SHIFT0			GENMASK(11, 8)
+#define ISP_AE_SHIFT2			GENMASK(19, 16)
+#define ISP_LOAD_AE_WIN_PIXELS		0x065c
+#define ISP_AE_WIN_PIXELS		GENMASK(15, 0)
+#define ISP_AE_WIN_COLS			24
+#define ISP_AE_WIN_ROWS			18
+#define ISP_AE_WIN_MAX			255
+
+#define ISP_LOAD_AWB_WIN_START		0x06e0
+#define ISP_LOAD_AWB_WIN_SIZE		0x06e4
+#define ISP_LOAD_AWB_CFG		0x06e8
+#define ISP_AWB_B_SAT_LIM		GENMASK(27, 16)
+#define ISP_LOAD_AWB_SAT_LIM		0x06ec
+#define ISP_AWB_R_SAT_LIM		GENMASK(11, 0)
+#define ISP_AWB_G_SAT_LIM		GENMASK(27, 16)
+#define ISP_AWB_WIN_COLS		32
+#define ISP_AWB_WIN_ROWS		24
+/* Window size limits of the vendor library (__isp_set_awb_win()) */
+#define ISP_AWB_WIN_MAX_WIDTH		132
+#define ISP_AWB_WIN_MAX_HEIGHT		176
+
+#define ISP_LOAD_HIST0_WIN_START	0x0710
+#define ISP_LOAD_HIST0_WIN_SIZE		0x0714
+#define ISP_HIST_WIN_WIDTH		GENMASK(12, 0)
+#define ISP_HIST_WIN_HEIGHT		GENMASK(28, 16)
+#define ISP_LOAD_HIST0_CFG		0x0718
 
 /* Load Buffer Table Offsets (within ISP_LOAD_DRAM_SIZE = 0x7700) */
 #define ISP_LOAD_GAMMA_OFFSET		0x5000

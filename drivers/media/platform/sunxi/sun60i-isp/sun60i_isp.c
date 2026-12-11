@@ -852,6 +852,93 @@ static void sun60i_isp_tdm_rx_stop(struct sun60i_isp_ch *ch)
 }
 
 /*
+ * Fit a grid of cols x rows statistics windows into the frame and centre it,
+ * as the vendor library does for AWB (__isp_set_awb_win()): one window is
+ * the frame size divided by the grid, at most max_w x max_h pixels.
+ */
+static void sun60i_isp_set_stat_grid(u32 *load, unsigned int start_reg,
+				     unsigned int size_reg, u32 width,
+				     u32 height, u32 cols, u32 rows,
+				     u32 max_w, u32 max_h, u32 *win_w,
+				     u32 *win_h)
+{
+	u32 w = min(width / cols, max_w);
+	u32 h = min(height / rows, max_h);
+
+	sun60i_isp_img_update(load, start_reg,
+			      (u32)~(ISP_STAT_WIN_HSTART | ISP_STAT_WIN_VSTART),
+			      FIELD_PREP(ISP_STAT_WIN_HSTART,
+					 (width - w * cols) / 2) |
+			      FIELD_PREP(ISP_STAT_WIN_VSTART,
+					 (height - h * rows) / 2));
+	sun60i_isp_img_update(load, size_reg,
+			      (u32)~(ISP_STAT_WIN_WIDTH | ISP_STAT_WIN_HEIGHT),
+			      FIELD_PREP(ISP_STAT_WIN_WIDTH, w) |
+			      FIELD_PREP(ISP_STAT_WIN_HEIGHT, h));
+	*win_w = w;
+	*win_h = h;
+}
+
+/*
+ * Statistics windows for the frame size. The default table has an AE grid of
+ * 24 x 18 windows of 80x60 pixels (1920x1080) and a HIST0 window of
+ * 1920x1080, but an AWB grid of 32 x 24 windows of 80x60 pixels, which
+ * covers 2560x1440. AWB and HIST0 enabled with these defaults on a 1920x1080
+ * frame stopped the ISP in WRITE_SDRAM, where it writes the statistics out;
+ * the AWB grid is the setting that does not fit the frame. The width and
+ * height limits of set_fmt keep every window within its register field.
+ */
+static void sun60i_isp_init_stat_windows(struct sun60i_isp_ch *ch, u32 *load,
+					 u32 width, u32 height)
+{
+	u32 ae_w, ae_h, awb_w, awb_h;
+
+	/* AE: 24 x 18 windows, and the pixel count of one window */
+	sun60i_isp_set_stat_grid(load, ISP_LOAD_AE_WIN_START,
+				 ISP_LOAD_AE_WIN_SIZE, width, height,
+				 ISP_AE_WIN_COLS, ISP_AE_WIN_ROWS,
+				 ISP_AE_WIN_MAX, ISP_AE_WIN_MAX, &ae_w, &ae_h);
+	sun60i_isp_img_update(load, ISP_LOAD_AE_WIN_PIXELS,
+			      (u32)~ISP_AE_WIN_PIXELS,
+			      FIELD_PREP(ISP_AE_WIN_PIXELS, ae_w * ae_h));
+
+	/* AWB: 32 x 24 windows */
+	sun60i_isp_set_stat_grid(load, ISP_LOAD_AWB_WIN_START,
+				 ISP_LOAD_AWB_WIN_SIZE, width, height,
+				 ISP_AWB_WIN_COLS, ISP_AWB_WIN_ROWS,
+				 ISP_AWB_WIN_MAX_WIDTH, ISP_AWB_WIN_MAX_HEIGHT,
+				 &awb_w, &awb_h);
+
+	/* HIST0: the whole frame */
+	sun60i_isp_img_update(load, ISP_LOAD_HIST0_WIN_START,
+			      (u32)~(ISP_STAT_WIN_HSTART | ISP_STAT_WIN_VSTART),
+			      0);
+	sun60i_isp_img_update(load, ISP_LOAD_HIST0_WIN_SIZE,
+			      (u32)~(ISP_HIST_WIN_WIDTH | ISP_HIST_WIN_HEIGHT),
+			      FIELD_PREP(ISP_HIST_WIN_WIDTH, width) |
+			      FIELD_PREP(ISP_HIST_WIN_HEIGHT, height));
+
+	/*
+	 * AWB from the raw data after lens shading (ST_LSC), the tap AE and
+	 * HIST0 use, instead of the default ST_LTM after PLTM, a block the
+	 * driver does not enable. The AE shift of the default table (4) gives
+	 * 12-bit means at ST_LSC, the AWB shift (4) too. A histogram has 256
+	 * bins: the vendor library shifts it 4 bits more than AE at the same
+	 * tap (isp_manage.c: st_msc - 8 against st_msc - 12), 8 here.
+	 */
+	sun60i_isp_img_update(load, ISP_LOAD_STAT_SRC,
+			      (u32)~ISP_STAT_SRC_AWB_SEL,
+			      FIELD_PREP(ISP_STAT_SRC_AWB_SEL,
+					 ISP_STAT_AWB_SEL_LSC));
+	sun60i_isp_img_update(load, ISP_LOAD_HIST0_CFG, (u32)~ISP_STAT_SHIFT,
+			      FIELD_PREP(ISP_STAT_SHIFT, 8));
+
+	dev_dbg(ch->isp->dev,
+		"ch%u stats: AE %ux%u windows, AWB %ux%u windows, HIST0 %ux%u\n",
+		ch->id, ae_w, ae_h, awb_w, awb_h, width, height);
+}
+
+/*
  * Build the default load image in ch->load_img for the current format. Each
  * stream start begins from these defaults; parameters of an earlier session
  * are not kept, as in rkisp1_params_pre_configure() and
@@ -893,6 +980,9 @@ static void sun60i_isp_init_load_image(struct sun60i_isp_ch *ch,
 	load[ISP_LOAD_INPUT_SIZE / 4] = (height << 16) | width;
 	load[ISP_LOAD_VALID_SIZE / 4] = (height << 16) | width;
 	load[ISP_LOAD_VALID_START / 4] = 0;
+
+	/* 4b. Statistics windows and sources for this frame size */
+	sun60i_isp_init_stat_windows(ch, load, width, height);
 
 	/* 5. Speed mode 3, last blank cycle 5, as the vendor driver sets */
 	sun60i_isp_img_update(load, ISP_LOAD_GLOBAL_CFG1,

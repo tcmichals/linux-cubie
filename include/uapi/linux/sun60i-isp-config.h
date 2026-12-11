@@ -109,10 +109,19 @@ struct sun60i_isp_params_cfg {
  * (27136 bytes, vendor isp600_reg_cfg.h ISP_STAT_*_SIZE). Only the AE
  * block is enabled by the driver; the other blocks are not written. The
  * frame the statistics belong to is the vb2 buffer sequence, which is
- * shared with the params buffers and the ISP FRAME_SYNC event.
+ * shared with the params buffers and the ISP FRAME_SYNC event. All values
+ * are little endian.
+ *
+ * The driver fits the statistics windows to the frame at stream start: a
+ * grid is centred in the frame, one window is the frame size divided by the
+ * grid (rounded down), so up to cols - 1 columns and rows - 1 rows of pixels
+ * at the edges are not counted.
  *
  * @regs: save registers
- * @ae: AE statistics (offset 0x0100)
+ * @ae: AE statistics (offset 0x0100): 24 x 18 windows, row-major from the
+ *	top left, one __u16 per window (432 entries, 864 bytes). Bits 11:0
+ *	are the mean of the window in the raw domain after lens shading
+ *	(Allwinner ST_LSC), 12 bits full scale.
  * @reserved: reserved
  * @af_iir_acc: AF IIR accumulators
  * @af_fir_acc: AF FIR accumulators
