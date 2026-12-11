@@ -1866,7 +1866,26 @@ static int etnaviv_gpu_hw_resume(struct etnaviv_gpu *gpu)
 	if (ret)
 		return ret;
 
-	etnaviv_gpu_update_clock(gpu);
+	/*
+	 * The A733 NPU (VIP9000 PDMODE) loads the page directory of an MMU
+	 * context only in etnaviv_iommuv2_restore_sec(), which skips the
+	 * load while the MMU is still enabled. Runtime suspend does not
+	 * always remove power: genpd keeps a domain that was on at boot on
+	 * until its provider's sync_state. The MMU then comes back enabled
+	 * with the page directory of the previous context. Reset the core,
+	 * as the context switch in etnaviv_gpu_submit() does, so that it
+	 * resumes in its power-on state.
+	 */
+	if (gpu->identity.model == 0x9000 && gpu->identity.revision >= 0x9100) {
+		ret = etnaviv_hw_reset(gpu);
+		if (ret) {
+			mutex_unlock(&gpu->lock);
+			return ret;
+		}
+	} else {
+		etnaviv_gpu_update_clock(gpu);
+	}
+
 	etnaviv_gpu_hw_init(gpu);
 
 	mutex_unlock(&gpu->lock);
