@@ -117,12 +117,11 @@ struct sun60i_isp_params_cfg {
  *
  * The ISP writes this buffer itself: the layout is the hardware save area
  * (27136 bytes, vendor isp600_reg_cfg.h ISP_STAT_*_SIZE). The driver
- * enables the AE and AWB blocks at stream start; a params buffer can switch
- * the AE, AWB and HIST0 blocks (SUN60I_ISP_MOD_STAT_*). Blocks that are off
- * are not written: their bytes keep what the buffer held before. The frame
- * the statistics belong to is the vb2 buffer sequence, which is shared with
- * the params buffers and the ISP FRAME_SYNC event. All values are little
- * endian.
+ * enables the AE, AWB and HIST0 blocks at stream start; a params buffer can
+ * switch them (SUN60I_ISP_MOD_STAT_*). Blocks that are off are not written:
+ * their bytes keep what the buffer held before. The frame the statistics
+ * belong to is the vb2 buffer sequence, which is shared with the params
+ * buffers and the ISP FRAME_SYNC event. All values are little endian.
  *
  * The driver fits the statistics windows to the frame at stream start: a
  * grid is centred in the frame, one window is the frame size divided by the
@@ -147,7 +146,11 @@ struct sun60i_isp_params_cfg {
  *	12 bits full scale, after the WB gains (the vendor library divides
  *	the means by the WB gains of the frame).
  * @afs: anti-flicker statistics
- * @hist0: histogram 0 (offset 0x5a80)
+ * @hist0: histogram 0 (offset 0x5a80): 256 bins of 8-bit luminance, one
+ *	__u32 count per bin (1024 bytes), over the whole frame, from the raw
+ *	data after lens shading (ST_LSC, the AE tap). The input is shifted 4
+ *	bits more than for AE, as the vendor library does: bin n is AE scale
+ *	16 n to 16 n + 15.
  * @hist1: histogram 1
  * @pltm: PLTM luminance statistics
  */
