@@ -102,8 +102,13 @@ static const struct sun60i_isp_variant sun55i_a523_isp_var = {
 	},
 };
 
-#define SUN60I_ISP_MOD_ALL	(SUN60I_ISP_MOD_BLC | SUN60I_ISP_MOD_WB | \
+/* Blocks with a config struct, and all blocks that can be switched */
+#define SUN60I_ISP_MOD_CFG_ALL	(SUN60I_ISP_MOD_BLC | SUN60I_ISP_MOD_WB | \
 				 SUN60I_ISP_MOD_CCM | SUN60I_ISP_MOD_GAMMA)
+#define SUN60I_ISP_MOD_ALL	(SUN60I_ISP_MOD_CFG_ALL | \
+				 SUN60I_ISP_MOD_STAT_AE | \
+				 SUN60I_ISP_MOD_STAT_AWB | \
+				 SUN60I_ISP_MOD_STAT_HIST0)
 
 /* Widths of the load-buffer fields the params are written to */
 #define SUN60I_ISP_BLC_BITS		13
@@ -129,8 +134,8 @@ static int sun60i_isp_params_validate(const struct sun60i_isp_params_cfg *cfg)
 	if (cfg->version != SUN60I_ISP_PARAM_API_V1)
 		return -EINVAL;
 
-	if ((cfg->module_en_update | cfg->module_ens | cfg->module_cfg_update) &
-	    ~SUN60I_ISP_MOD_ALL)
+	if ((cfg->module_en_update | cfg->module_ens) & ~SUN60I_ISP_MOD_ALL ||
+	    cfg->module_cfg_update & ~SUN60I_ISP_MOD_CFG_ALL)
 		return -EINVAL;
 
 	if (cfg->module_cfg_update & SUN60I_ISP_MOD_BLC) {
@@ -189,6 +194,9 @@ static void sun60i_isp_params_compute(const struct sun60i_isp_params_cfg *cfg,
 		{ SUN60I_ISP_MOD_WB, ISP_MOD1_WB_EN },
 		{ SUN60I_ISP_MOD_CCM, ISP_MOD1_CCM_EN },
 		{ SUN60I_ISP_MOD_GAMMA, ISP_MOD1_GAMMA_EN },
+		{ SUN60I_ISP_MOD_STAT_AE, ISP_MOD1_AE_EN },
+		{ SUN60I_ISP_MOD_STAT_AWB, ISP_MOD1_AWB_EN },
+		{ SUN60I_ISP_MOD_STAT_HIST0, ISP_MOD1_HIST0_EN },
 	};
 	const s16 *c = cfg->ccm.coeff;
 	const s16 *o = cfg->ccm.offset;

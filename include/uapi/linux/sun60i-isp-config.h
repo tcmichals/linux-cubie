@@ -18,6 +18,14 @@
 #define SUN60I_ISP_MOD_CCM		(1U << 2)
 #define SUN60I_ISP_MOD_GAMMA		(1U << 3)
 
+/*
+ * Statistics blocks: only in module_en_update and module_ens (no config
+ * struct, the driver sets the windows from the frame size)
+ */
+#define SUN60I_ISP_MOD_STAT_AE		(1U << 4)
+#define SUN60I_ISP_MOD_STAT_AWB		(1U << 5)
+#define SUN60I_ISP_MOD_STAT_HIST0	(1U << 6)
+
 #define SUN60I_ISP_GAMMA_LUT_SIZE	1024
 
 /**
@@ -75,7 +83,9 @@ struct sun60i_isp_gamma_config {
  * @version: API version (must be SUN60I_ISP_PARAM_API_V1)
  * @module_en_update: Bitmask of SUN60I_ISP_MOD_* to enable/disable
  * @module_ens: Target enable state for bits in @module_en_update
- * @module_cfg_update: Bitmask of SUN60I_ISP_MOD_* whose config struct is valid
+ * @module_cfg_update: Bitmask of SUN60I_ISP_MOD_* whose config struct is
+ *	valid; the SUN60I_ISP_MOD_STAT_* bits have no config struct and are
+ *	rejected here
  * @blc: Black Level Correction config
  * @wb: White Balance gain config
  * @ccm: Color Correction Matrix config
@@ -106,8 +116,10 @@ struct sun60i_isp_params_cfg {
  * struct sun60i_isp_stat_buffer - ISP 602 per-frame statistics
  *
  * The ISP writes this buffer itself: the layout is the hardware save area
- * (27136 bytes, vendor isp600_reg_cfg.h ISP_STAT_*_SIZE). Only the AE
- * block is enabled by the driver; the other blocks are not written. The
+ * (27136 bytes, vendor isp600_reg_cfg.h ISP_STAT_*_SIZE). The driver
+ * enables the AE block at stream start; a params buffer can switch the AE,
+ * AWB and HIST0 blocks (SUN60I_ISP_MOD_STAT_*). Blocks that are off are not
+ * written: their bytes keep what the buffer held before. The
  * frame the statistics belong to is the vb2 buffer sequence, which is
  * shared with the params buffers and the ISP FRAME_SYNC event. All values
  * are little endian.
