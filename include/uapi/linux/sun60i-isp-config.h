@@ -117,12 +117,12 @@ struct sun60i_isp_params_cfg {
  *
  * The ISP writes this buffer itself: the layout is the hardware save area
  * (27136 bytes, vendor isp600_reg_cfg.h ISP_STAT_*_SIZE). The driver
- * enables the AE block at stream start; a params buffer can switch the AE,
- * AWB and HIST0 blocks (SUN60I_ISP_MOD_STAT_*). Blocks that are off are not
- * written: their bytes keep what the buffer held before. The
- * frame the statistics belong to is the vb2 buffer sequence, which is
- * shared with the params buffers and the ISP FRAME_SYNC event. All values
- * are little endian.
+ * enables the AE and AWB blocks at stream start; a params buffer can switch
+ * the AE, AWB and HIST0 blocks (SUN60I_ISP_MOD_STAT_*). Blocks that are off
+ * are not written: their bytes keep what the buffer held before. The frame
+ * the statistics belong to is the vb2 buffer sequence, which is shared with
+ * the params buffers and the ISP FRAME_SYNC event. All values are little
+ * endian.
  *
  * The driver fits the statistics windows to the frame at stream start: a
  * grid is centred in the frame, one window is the frame size divided by the
@@ -140,7 +140,12 @@ struct sun60i_isp_params_cfg {
  * @af_iir_cnt: AF IIR counters
  * @af_fir_cnt: AF FIR counters
  * @af_hl_cnt: AF highlight counters
- * @awb: AWB RGB statistics (offset 0x4080)
+ * @awb: AWB statistics (offset 0x4080): 32 x 24 windows, row-major from the
+ *	top left, 8 bytes per window (768 entries, 6144 bytes): __u16 R,
+ *	__u16 G, __u16 B, __u16 not used. Bits 11:0 of R, G and B are the
+ *	means of the window in the raw domain after lens shading (ST_LSC),
+ *	12 bits full scale, after the WB gains (the vendor library divides
+ *	the means by the WB gains of the frame).
  * @afs: anti-flicker statistics
  * @hist0: histogram 0 (offset 0x5a80)
  * @hist1: histogram 1
