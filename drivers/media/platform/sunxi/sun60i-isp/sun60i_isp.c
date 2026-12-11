@@ -1471,6 +1471,15 @@ static void sun60i_isp_debugfs_init(struct sun60i_isp_dev *isp)
 		/* Last frame started, 0xffffffff before the first one */
 		debugfs_create_u32("frame_sequence", 0444, dir,
 				   &ch->frame_sequence);
+		/* Frames whose statistics the ISP has written (PARA_SAVE) */
+		debugfs_create_u64("stats_saves", 0444, dir, &ch->stats_saves);
+		/*
+		 * MODULE_BYPASS1 of the last load image built: the defaults of
+		 * the last stream start with the last params buffer applied,
+		 * 0 before the first stream start
+		 */
+		debugfs_create_x32("module_bypass1", 0444, dir,
+				   &ch->load_img[ISP_LOAD_MODULE_BYPASS1 / 4]);
 	}
 
 	if (!isp->tdm_regs)
@@ -2074,7 +2083,7 @@ static int sun60i_isp_setup_channel(struct platform_device *pdev,
 		ch->load_buf[i] = dma_alloc_coherent(dev, ISP_LOAD_DRAM_SIZE,
 						     &ch->load_dma[i],
 						     GFP_KERNEL);
-	ch->load_img = devm_kmalloc(dev, ISP_LOAD_DRAM_SIZE, GFP_KERNEL);
+	ch->load_img = devm_kzalloc(dev, ISP_LOAD_DRAM_SIZE, GFP_KERNEL);
 	ch->save_buf = dma_alloc_coherent(dev, ISP_SAVE_DRAM_SIZE,
 					  &ch->save_dma, GFP_KERNEL);
 	ch->save_load_buf = dma_alloc_coherent(dev, ISP_SAVE_LOAD_DRAM_SIZE,
