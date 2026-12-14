@@ -3,6 +3,8 @@
  * Copyright (C) 2018 Etnaviv Project
  */
 
+#include <kunit/visibility.h>
+
 #include "etnaviv_gpu.h"
 
 static const struct etnaviv_chip_identity etnaviv_chip_identities[] = {
@@ -453,3 +455,4 @@ bool etnaviv_fill_identity_from_hwdb(struct etnaviv_gpu *gpu)
 
 	return false;
 }
+EXPORT_SYMBOL_IF_KUNIT(etnaviv_fill_identity_from_hwdb);

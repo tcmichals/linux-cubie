@@ -3,6 +3,8 @@
  * Copyright (C) 2014-2018 Etnaviv Project
  */
 
+#include <kunit/visibility.h>
+
 #include <drm/drm_drv.h>
 #include <drm/drm_print.h>
 
@@ -133,6 +135,7 @@ u16 etnaviv_buffer_init(struct etnaviv_gpu *gpu)
 
 	return buffer->user_size / 8;
 }
+EXPORT_SYMBOL_IF_KUNIT(etnaviv_buffer_init);
 
 u16 etnaviv_buffer_config_mmuv2(struct etnaviv_gpu *gpu, u32 mtlb_addr, u32 safe_addr)
 {

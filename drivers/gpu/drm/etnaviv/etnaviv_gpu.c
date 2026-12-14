@@ -3,6 +3,9 @@
  * Copyright (C) 2015-2018 Etnaviv Project
  */
 
+#include <kunit/static_stub.h>
+#include <kunit/visibility.h>
+
 #include <linux/clk.h>
 #include <linux/component.h>
 #include <linux/delay.h>
@@ -40,6 +43,39 @@ static const struct platform_device_id gpu_ids[] = {
 /*
  * Driver functions:
  */
+
+#if IS_ENABLED(CONFIG_KUNIT)
+void gpu_write(struct etnaviv_gpu *gpu, u32 reg, u32 data)
+{
+	KUNIT_STATIC_STUB_REDIRECT(gpu_write, gpu, reg, data);
+	writel(data, gpu->mmio + reg);
+}
+EXPORT_SYMBOL_IF_KUNIT(gpu_write);
+
+u32 gpu_read(struct etnaviv_gpu *gpu, u32 reg)
+{
+	KUNIT_STATIC_STUB_REDIRECT(gpu_read, gpu, reg);
+	if (reg >= VIVS_FE_DMA_STATUS && reg <= VIVS_FE_AUTO_FLUSH)
+		readl(gpu->mmio + reg);
+
+	return readl(gpu->mmio + reg);
+}
+EXPORT_SYMBOL_IF_KUNIT(gpu_read);
+
+void gpu_write_power(struct etnaviv_gpu *gpu, u32 reg, u32 data)
+{
+	KUNIT_STATIC_STUB_REDIRECT(gpu_write_power, gpu, reg, data);
+	writel(data, gpu->mmio + gpu_fix_power_address(gpu, reg));
+}
+EXPORT_SYMBOL_IF_KUNIT(gpu_write_power);
+
+u32 gpu_read_power(struct etnaviv_gpu *gpu, u32 reg)
+{
+	KUNIT_STATIC_STUB_REDIRECT(gpu_read_power, gpu, reg);
+	return readl(gpu->mmio + gpu_fix_power_address(gpu, reg));
+}
+EXPORT_SYMBOL_IF_KUNIT(gpu_read_power);
+#endif
 
 int etnaviv_gpu_get_param(struct etnaviv_gpu *gpu, u32 param, u64 *value)
 {
@@ -533,7 +569,8 @@ static void etnaviv_gpu_update_clock(struct etnaviv_gpu *gpu)
 				   200UL, 0xffffUL);
 }
 
-static int etnaviv_hw_reset(struct etnaviv_gpu *gpu)
+VISIBLE_IF_KUNIT
+int etnaviv_hw_reset(struct etnaviv_gpu *gpu)
 {
 	u32 control, idle;
 	unsigned long timeout;
@@ -636,8 +673,10 @@ static int etnaviv_hw_reset(struct etnaviv_gpu *gpu)
 
 	return 0;
 }
+EXPORT_SYMBOL_IF_KUNIT(etnaviv_hw_reset);
 
-static void etnaviv_gpu_enable_mlcg(struct etnaviv_gpu *gpu)
+VISIBLE_IF_KUNIT
+void etnaviv_gpu_enable_mlcg(struct etnaviv_gpu *gpu)
 {
 	u32 pmc, ppc;
 
@@ -702,6 +741,7 @@ static void etnaviv_gpu_enable_mlcg(struct etnaviv_gpu *gpu)
 
 	gpu_write_power(gpu, VIVS_PM_MODULE_CONTROLS, pmc);
 }
+EXPORT_SYMBOL_IF_KUNIT(etnaviv_gpu_enable_mlcg);
 
 void etnaviv_gpu_start_fe(struct etnaviv_gpu *gpu, u32 address, u16 prefetch)
 {
@@ -725,6 +765,7 @@ void etnaviv_gpu_start_fe(struct etnaviv_gpu *gpu, u32 address, u16 prefetch)
 			  VIVS_MMUv2_SEC_COMMAND_CONTROL_PREFETCH(prefetch));
 	}
 }
+EXPORT_SYMBOL_IF_KUNIT(etnaviv_gpu_start_fe);
 
 static void etnaviv_gpu_start_fe_idleloop(struct etnaviv_gpu *gpu,
 					  struct etnaviv_iommu_context *context)
@@ -1531,11 +1572,13 @@ static void sync_point_worker(struct work_struct *work)
  * Allwinner A733 NPU (VIP9000): fences are signalled only once the core is
  * idle, from the interrupt thread (see etnaviv_npu_wait_idle()).
  */
-static bool etnaviv_npu_needs_idle_wait(struct etnaviv_gpu *gpu)
+VISIBLE_IF_KUNIT
+bool etnaviv_npu_needs_idle_wait(struct etnaviv_gpu *gpu)
 {
 	return gpu->identity.model == 0x9000 &&
 	       gpu->identity.revision >= 0x9100;
 }
+EXPORT_SYMBOL_IF_KUNIT(etnaviv_npu_needs_idle_wait);
 
 void etnaviv_gpu_recover_hang(struct etnaviv_gem_submit *submit)
 {
@@ -1653,13 +1696,19 @@ static void dump_mmu_fault(struct etnaviv_gpu *gpu)
 #define ETNAVIV_NPU_IDLE_POLL_US	10
 #define ETNAVIV_NPU_IDLE_TIMEOUT_US	5000
 
-static void etnaviv_npu_wait_idle(struct etnaviv_gpu *gpu)
+static u32 etnaviv_npu_read_idle(struct etnaviv_gpu *gpu)
+{
+	return gpu_read(gpu, VIVS_HI_IDLE_STATE);
+}
+
+VISIBLE_IF_KUNIT
+void etnaviv_npu_wait_idle(struct etnaviv_gpu *gpu)
 {
 	ktime_t start = ktime_get();
 	u32 idle, us;
 	int ret;
 
-	ret = readl_poll_timeout(gpu->mmio + VIVS_HI_IDLE_STATE, idle,
+	ret = readx_poll_timeout(etnaviv_npu_read_idle, gpu, idle,
 				 (idle & ETNAVIV_NPU_IDLE_NOT_FE) ==
 				 ETNAVIV_NPU_IDLE_NOT_FE,
 				 ETNAVIV_NPU_IDLE_POLL_US,
@@ -1676,6 +1725,7 @@ static void etnaviv_npu_wait_idle(struct etnaviv_gpu *gpu)
 				     idle);
 	}
 }
+EXPORT_SYMBOL_IF_KUNIT(etnaviv_npu_wait_idle);
 
 /* Signal the fences of the completed events in @intr */
 static void etnaviv_gpu_complete_events(struct etnaviv_gpu *gpu, u32 intr,
@@ -1720,7 +1770,8 @@ static void etnaviv_gpu_complete_events(struct etnaviv_gpu *gpu, u32 intr,
 	}
 }
 
-static irqreturn_t irq_handler(int irq, void *data)
+VISIBLE_IF_KUNIT
+irqreturn_t etnaviv_gpu_irq_handler(int irq, void *data)
 {
 	struct etnaviv_gpu *gpu = data;
 	irqreturn_t ret = IRQ_NONE;
@@ -1758,9 +1809,11 @@ static irqreturn_t irq_handler(int irq, void *data)
 
 	return ret;
 }
+EXPORT_SYMBOL_IF_KUNIT(etnaviv_gpu_irq_handler);
 
-/* NPU events passed on by irq_handler(): wait for idle, then signal */
-static irqreturn_t irq_thread(int irq, void *data)
+/* NPU events passed on by etnaviv_gpu_irq_handler(): wait for idle, then signal */
+VISIBLE_IF_KUNIT
+irqreturn_t etnaviv_gpu_irq_thread(int irq, void *data)
 {
 	struct etnaviv_gpu *gpu = data;
 	u32 intr = atomic_xchg(&gpu->npu_pending_events, 0);
@@ -1773,6 +1826,7 @@ static irqreturn_t irq_thread(int irq, void *data)
 
 	return IRQ_HANDLED;
 }
+EXPORT_SYMBOL_IF_KUNIT(etnaviv_gpu_irq_thread);
 
 static int etnaviv_gpu_clk_enable(struct etnaviv_gpu *gpu)
 {
@@ -2071,8 +2125,9 @@ static int etnaviv_gpu_platform_probe(struct platform_device *pdev)
 	if (gpu->irq < 0)
 		return gpu->irq;
 
-	err = devm_request_threaded_irq(dev, gpu->irq, irq_handler,
-					irq_thread, 0, dev_name(dev), gpu);
+	err = devm_request_threaded_irq(dev, gpu->irq, etnaviv_gpu_irq_handler,
+					etnaviv_gpu_irq_thread, 0,
+					dev_name(dev), gpu);
 	if (err) {
 		dev_err(dev, "failed to request IRQ%u: %d\n", gpu->irq, err);
 		return err;

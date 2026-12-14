@@ -3,6 +3,7 @@
  * Copyright (C) 2016-2018 Etnaviv Project
  */
 
+#include <kunit/visibility.h>
 #include <linux/bitops.h>
 #include <linux/dma-mapping.h>
 #include <linux/platform_device.h>
@@ -29,19 +30,6 @@
 #define MMUv2_MODE1K_MTLB_SHIFT		24
 #define MMUv2_MODE1K_STLB_MASK		0x00fff000
 #define MMUv2_MODE1K_MAX_MTLB_ENTRIES	256
-
-#define MMUv2_MAX_STLB_ENTRIES		1024
-
-struct etnaviv_iommuv2_context {
-	struct etnaviv_iommu_context base;
-	unsigned short id;
-	/* M(aster) TLB aka first level pagetable */
-	u32 *mtlb_cpu;
-	dma_addr_t mtlb_dma;
-	/* S(lave) TLB aka second level pagetable */
-	u32 *stlb_cpu[MMUv2_MAX_STLB_ENTRIES];
-	dma_addr_t stlb_dma[MMUv2_MAX_STLB_ENTRIES];
-};
 
 static struct etnaviv_iommuv2_context *
 to_v2_context(struct etnaviv_iommu_context *context)
@@ -246,8 +234,9 @@ static void etnaviv_iommuv2_restore_nonsec(struct etnaviv_gpu *gpu,
 	gpu_write(gpu, VIVS_MMUv2_CONTROL, VIVS_MMUv2_CONTROL_ENABLE);
 }
 
-static void etnaviv_iommuv2_restore_sec(struct etnaviv_gpu *gpu,
-	struct etnaviv_iommu_context *context)
+VISIBLE_IF_KUNIT
+void etnaviv_iommuv2_restore_sec(struct etnaviv_gpu *gpu,
+				 struct etnaviv_iommu_context *context)
 {
 	struct etnaviv_iommuv2_context *v2_context = to_v2_context(context);
 	u16 prefetch;
@@ -299,6 +288,7 @@ static void etnaviv_iommuv2_restore_sec(struct etnaviv_gpu *gpu,
 
 	gpu_write(gpu, VIVS_MMUv2_SEC_CONTROL, VIVS_MMUv2_SEC_CONTROL_ENABLE);
 }
+EXPORT_SYMBOL_IF_KUNIT(etnaviv_iommuv2_restore_sec);
 
 u32 etnaviv_iommuv2_get_mtlb_addr(struct etnaviv_iommu_context *context)
 {
