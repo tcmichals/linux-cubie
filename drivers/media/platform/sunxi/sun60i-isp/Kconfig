@@ -14,3 +14,13 @@ config VIDEO_SUN60I_ISP
 
 	  To compile this driver as a module, choose M here: the module
 	  will be called sun60i-isp.
+
+config VIDEO_SUN60I_ISP_KUNIT_TEST
+	tristate "KUnit tests for sun60i-isp driver" if !KUNIT_ALL_TESTS
+	depends on VIDEO_SUN60I_ISP && KUNIT
+	default KUNIT_ALL_TESTS
+	help
+	  Unit tests for the Allwinner A733 / T527 Hardware ISP 602 driver
+	  (parameter validation, load-buffer packing, statistics windows,
+	  subdev format constraints, TDM200 offline ring programming, and IRQ
+	  state handling).

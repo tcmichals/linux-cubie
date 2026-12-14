@@ -202,4 +202,44 @@ static inline struct sun60i_isp_ch *to_sun60i_isp_ch(struct v4l2_subdev *sd)
 	return container_of(sd, struct sun60i_isp_ch, subdev);
 }
 
+#if IS_ENABLED(CONFIG_KUNIT)
+extern const struct sun60i_isp_variant sun60i_a733_isp_var;
+extern const struct sun60i_isp_variant sun55i_a523_isp_var;
+
+u32 sun60i_isp_readl(void __iomem *addr);
+void sun60i_isp_writel(u32 val, void __iomem *addr);
+
+int sun60i_isp_params_validate(const struct sun60i_isp_params_cfg *cfg);
+void sun60i_isp_params_compute(const struct sun60i_isp_params_cfg *cfg,
+			       struct sun60i_isp_params_hw *hw);
+bool sun60i_isp_params_apply(u32 *img,
+			     const struct sun60i_isp_params_hw *hw);
+int sun60i_isp_free_load_idx(struct sun60i_isp_ch *ch);
+irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id);
+int sun60i_isp_sink_format_index(u32 code);
+u32 sun60i_isp_mbus_to_bayer(u32 code);
+irqreturn_t sun60i_isp_tdm_irq_handler(int irq, void *dev_id);
+void sun60i_isp_tdm_global_start(struct sun60i_isp_dev *isp);
+void sun60i_isp_tdm_global_stop(struct sun60i_isp_dev *isp);
+void sun60i_isp_tdm_rx_start(struct sun60i_isp_ch *ch);
+void sun60i_isp_init_stat_windows(struct sun60i_isp_ch *ch, u32 *load,
+				  u32 width, u32 height);
+void sun60i_isp_init_load_image(struct sun60i_isp_ch *ch,
+				u32 width, u32 height);
+bool sun60i_isp_ch_busy(u32 inter1, unsigned int id);
+void sun60i_isp_wait_idle(struct sun60i_isp_ch *ch);
+void sun60i_isp_read_version(struct sun60i_isp_dev *isp);
+int sun60i_isp_enum_mbus_code(struct v4l2_subdev *sd,
+			      struct v4l2_subdev_state *state,
+			      struct v4l2_subdev_mbus_code_enum *code);
+int sun60i_isp_enum_frame_size(struct v4l2_subdev *sd,
+			       struct v4l2_subdev_state *state,
+			       struct v4l2_subdev_frame_size_enum *fse);
+int sun60i_isp_set_fmt(struct v4l2_subdev *sd,
+		       struct v4l2_subdev_state *state,
+		       struct v4l2_subdev_format *fmt);
+int sun60i_isp_init_state(struct v4l2_subdev *sd,
+			  struct v4l2_subdev_state *state);
+#endif
+
 #endif /* _SUN60I_ISP_H_ */

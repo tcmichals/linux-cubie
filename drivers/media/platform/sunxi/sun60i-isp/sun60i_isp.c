@@ -8,6 +8,8 @@
  * Copyright (c) 2026 Tim Michals <tcmichals@gmail.com>
  */
 
+#include <kunit/static_stub.h>
+#include <kunit/visibility.h>
 #include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/debugfs.h>
@@ -40,6 +42,22 @@
 #include "sun60i_isp_tbl.h"
 
 #define SUN60I_ISP_NAME "sun60i-isp"
+
+VISIBLE_IF_KUNIT
+u32 sun60i_isp_readl(void __iomem *addr)
+{
+	KUNIT_STATIC_STUB_REDIRECT(sun60i_isp_readl, addr);
+	return readl(addr);
+}
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_readl);
+
+VISIBLE_IF_KUNIT
+void sun60i_isp_writel(u32 val, void __iomem *addr)
+{
+	KUNIT_STATIC_STUB_REDIRECT(sun60i_isp_writel, val, addr);
+	writel(val, addr);
+}
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_writel);
 
 /* The stats buffer is the hardware save area */
 static_assert(sizeof(struct sun60i_isp_stat_buffer) == ISP_SAVE_DRAM_SIZE);
@@ -86,13 +104,16 @@ module_param(tdm_offline, bool, 0644);
 MODULE_PARM_DESC(tdm_offline,
 		 "Enable TDM200 offline mode pacing (default: true)");
 
-static const struct sun60i_isp_variant sun60i_a733_isp_var = {
+VISIBLE_IF_KUNIT
+const struct sun60i_isp_variant sun60i_a733_isp_var = {
 	.name = "sun60i-a733-isp",
 	.ahb_stride = ISP_AHB_STRIDE_A733,
 	.has_save_load_reg = true,
 };
+EXPORT_SYMBOL_IF_KUNIT(sun60i_a733_isp_var);
 
-static const struct sun60i_isp_variant sun55i_a523_isp_var = {
+VISIBLE_IF_KUNIT
+const struct sun60i_isp_variant sun55i_a523_isp_var = {
 	.name = "sun55i-a523-isp",
 	.ahb_stride = ISP_AHB_STRIDE_A523,
 	.has_override = true,
@@ -101,6 +122,7 @@ static const struct sun60i_isp_variant sun55i_a523_isp_var = {
 		0x120c1212, 0x002400c0, 0x24120c12, 0x000c00c0,
 	},
 };
+EXPORT_SYMBOL_IF_KUNIT(sun55i_a523_isp_var);
 
 /* Blocks with a config struct, and all blocks that can be switched */
 #define SUN60I_ISP_MOD_CFG_ALL	(SUN60I_ISP_MOD_BLC | SUN60I_ISP_MOD_WB | \
@@ -127,7 +149,8 @@ static bool sun60i_isp_fits_signed(s32 val, unsigned int bits)
  * module_cfg_update are checked. The hardware fields are narrower than the
  * uAPI types, so values that do not fit are rejected instead of truncated.
  */
-static int sun60i_isp_params_validate(const struct sun60i_isp_params_cfg *cfg)
+VISIBLE_IF_KUNIT
+int sun60i_isp_params_validate(const struct sun60i_isp_params_cfg *cfg)
 {
 	unsigned int i;
 
@@ -175,6 +198,7 @@ static int sun60i_isp_params_validate(const struct sun60i_isp_params_cfg *cfg)
 
 	return 0;
 }
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_params_validate);
 
 /* Two signed or unsigned fields packed as lo | hi << 16 */
 static u32 sun60i_isp_pack2(s32 lo, s32 hi, u32 mask)
@@ -183,8 +207,9 @@ static u32 sun60i_isp_pack2(s32 lo, s32 hi, u32 mask)
 }
 
 /* Compute the load-buffer values of a validated params buffer */
-static void sun60i_isp_params_compute(const struct sun60i_isp_params_cfg *cfg,
-				      struct sun60i_isp_params_hw *hw)
+VISIBLE_IF_KUNIT
+void sun60i_isp_params_compute(const struct sun60i_isp_params_cfg *cfg,
+			       struct sun60i_isp_params_hw *hw)
 {
 	static const struct {
 		u32 mod;
@@ -234,6 +259,7 @@ static void sun60i_isp_params_compute(const struct sun60i_isp_params_cfg *cfg,
 				       (cfg->gamma.lut_b[i] << 20);
 	}
 }
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_params_compute);
 
 static void sun60i_isp_img_update(u32 *img, unsigned int offset, u32 keep,
 				  u32 val)
@@ -245,8 +271,9 @@ static void sun60i_isp_img_update(u32 *img, unsigned int offset, u32 keep,
  * Apply precomputed params to a load-buffer image. Returns true when the
  * gamma table changed, so that the ISP must be told to reload it.
  */
-static bool sun60i_isp_params_apply(u32 *img,
-				    const struct sun60i_isp_params_hw *hw)
+VISIBLE_IF_KUNIT
+bool sun60i_isp_params_apply(u32 *img,
+			     const struct sun60i_isp_params_hw *hw)
 {
 	if (hw->en_mask)
 		sun60i_isp_img_update(img, ISP_LOAD_MODULE_BYPASS1,
@@ -289,9 +316,11 @@ static bool sun60i_isp_params_apply(u32 *img,
 
 	return false;
 }
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_params_apply);
 
 /* Must be called with isp->lock held */
-static int sun60i_isp_free_load_idx(struct sun60i_isp_ch *ch)
+VISIBLE_IF_KUNIT
+int sun60i_isp_free_load_idx(struct sun60i_isp_ch *ch)
 {
 	int i;
 
@@ -302,6 +331,7 @@ static int sun60i_isp_free_load_idx(struct sun60i_isp_ch *ch)
 
 	return -1;
 }
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_free_load_idx);
 
 /*
  * Build the next load buffer from the first queued params buffer, in process
@@ -429,7 +459,7 @@ static void sun60i_isp_stats_load(struct sun60i_isp_ch *ch)
 	}
 
 	ch->stats_next = buf;
-	writel(addr >> 2, ch->ahb + ISP_AHB_SAVE_ADDR);
+	sun60i_isp_writel(addr >> 2, ch->ahb + ISP_AHB_SAVE_ADDR);
 }
 
 /* Must be called with isp->lock held */
@@ -482,7 +512,8 @@ static void sun60i_isp_stats_reclaim(struct sun60i_isp_ch *ch)
 					VB2_BUF_STATE_ERROR);
 }
 
-static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
+VISIBLE_IF_KUNIT
+irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 {
 	struct sun60i_isp_ch *ch = dev_id;
 	struct sun60i_isp_dev *isp = ch->isp;
@@ -502,13 +533,13 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 		return IRQ_NONE;
 	}
 
-	status = readl(ch->ahb + ISP_AHB_INT_STATUS);
+	status = sun60i_isp_readl(ch->ahb + ISP_AHB_INT_STATUS);
 	if (!status) {
 		spin_unlock(&isp->lock);
 		return IRQ_NONE;
 	}
 
-	writel(status, ch->ahb + ISP_AHB_INT_STATUS);
+	sun60i_isp_writel(status, ch->ahb + ISP_AHB_INT_STATUS);
 
 	/*
 	 * PARA_SAVE ends frame ch->frame_sequence: its statistics are in the
@@ -530,7 +561,7 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 	 */
 	if (status & ISP_IRQ_PARA_LOAD) {
 		struct sun60i_isp_meta_buf *mbuf = ch->ready_params;
-		u32 val = readl(ch->ahb + ISP_AHB_CFG0);
+		u32 val = sun60i_isp_readl(ch->ahb + ISP_AHB_CFG0);
 
 		sun60i_isp_frame_start(ch);
 		sun60i_isp_stats_load(ch);
@@ -542,8 +573,8 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 		ch->retire_load_idx = -1;
 
 		if (mbuf) {
-			writel(ch->load_dma[ch->ready_load_idx] >> 2,
-			       ch->ahb + ISP_AHB_LOAD_ADDR);
+			sun60i_isp_writel(ch->load_dma[ch->ready_load_idx] >> 2,
+					  ch->ahb + ISP_AHB_LOAD_ADDR);
 			ch->retire_load_idx = ch->active_load_idx;
 			ch->active_load_idx = ch->ready_load_idx;
 			ch->ready_load_idx = -1;
@@ -556,7 +587,7 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 			vb2_buffer_done(&mbuf->vb.vb2_buf, VB2_BUF_STATE_DONE);
 		}
 		val |= ISP_AHB_PARA_READY;
-		writel(val, ch->ahb + ISP_AHB_CFG0);
+		sun60i_isp_writel(val, ch->ahb + ISP_AHB_CFG0);
 
 		if (!list_empty(&ch->params.buf_list))
 			queue_work(system_highpri_wq, &ch->params_work);
@@ -570,15 +601,16 @@ static irqreturn_t sun60i_isp_irq_handler(int irq, void *dev_id)
 		dev_warn_ratelimited(isp->dev,
 				     "ISP ch%u IRQ error status: 0x%08x (inter0: 0x%08x, inter1: 0x%08x, inter2: 0x%08x)\n",
 				     id, status,
-				     readl(ch->ahb + ISP_AHB_INTER_STAT0),
-				     readl(ch->ahb + ISP_AHB_INTER_STAT1),
-				     readl(ch->ahb + ISP_AHB_INTER_STAT2));
+				     sun60i_isp_readl(ch->ahb + ISP_AHB_INTER_STAT0),
+				     sun60i_isp_readl(ch->ahb + ISP_AHB_INTER_STAT1),
+				     sun60i_isp_readl(ch->ahb + ISP_AHB_INTER_STAT2));
 	}
 
 	spin_unlock(&isp->lock);
 
 	return IRQ_HANDLED;
 }
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_irq_handler);
 
 /* Sink formats: 10-bit Bayer, the only input the driver sets up */
 static const struct {
@@ -607,7 +639,8 @@ static const struct {
 #define SUN60I_ISP_DEF_WIDTH	1920
 #define SUN60I_ISP_DEF_HEIGHT	1080
 
-static int sun60i_isp_sink_format_index(u32 code)
+VISIBLE_IF_KUNIT
+int sun60i_isp_sink_format_index(u32 code)
 {
 	unsigned int i;
 
@@ -617,9 +650,11 @@ static int sun60i_isp_sink_format_index(u32 code)
 
 	return -EINVAL;
 }
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_sink_format_index);
 
 /* @code is a validated sink format */
-static u32 sun60i_isp_mbus_to_bayer(u32 code)
+VISIBLE_IF_KUNIT
+u32 sun60i_isp_mbus_to_bayer(u32 code)
 {
 	int i = sun60i_isp_sink_format_index(code);
 
@@ -628,8 +663,10 @@ static u32 sun60i_isp_mbus_to_bayer(u32 code)
 
 	return sun60i_isp_sink_formats[i].bayer;
 }
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_mbus_to_bayer);
 
-static irqreturn_t sun60i_isp_tdm_irq_handler(int irq, void *dev_id)
+VISIBLE_IF_KUNIT
+irqreturn_t sun60i_isp_tdm_irq_handler(int irq, void *dev_id)
 {
 	struct sun60i_isp_dev *isp = dev_id;
 	u32 status, st0 = 0, st1 = 0;
@@ -643,13 +680,13 @@ static irqreturn_t sun60i_isp_tdm_irq_handler(int irq, void *dev_id)
 		return IRQ_NONE;
 	}
 
-	status = readl(isp->tdm_regs + TDM_INT_STATUS0_REG);
+	status = sun60i_isp_readl(isp->tdm_regs + TDM_INT_STATUS0_REG);
 	if (!status) {
 		spin_unlock(&isp->lock);
 		return IRQ_NONE;
 	}
 
-	writel(status, isp->tdm_regs + TDM_INT_STATUS0_REG);
+	sun60i_isp_writel(status, isp->tdm_regs + TDM_INT_STATUS0_REG);
 
 	if (status & TDM_IRQ_RX0_FRM_DONE)
 		isp->ch[0].tdm_rx_frames++;
@@ -665,24 +702,25 @@ static irqreturn_t sun60i_isp_tdm_irq_handler(int irq, void *dev_id)
 			if (status & sun60i_isp_tdm_errors[i].mask)
 				isp->tdm_errors[i]++;
 
-		st0 = readl(isp->tdm_regs + TDM_INTERNAL_STATUS0_REG);
-		st1 = readl(isp->tdm_regs + TDM_INTERNAL_STATUS1_REG);
+		st0 = sun60i_isp_readl(isp->tdm_regs + TDM_INTERNAL_STATUS0_REG);
+		st1 = sun60i_isp_readl(isp->tdm_regs + TDM_INTERNAL_STATUS1_REG);
 		if (st0)
-			writel(st0, isp->tdm_regs + TDM_INTERNAL_STATUS0_REG);
+			sun60i_isp_writel(st0, isp->tdm_regs + TDM_INTERNAL_STATUS0_REG);
 		if (st1)
-			writel(st1, isp->tdm_regs + TDM_INTERNAL_STATUS1_REG);
+			sun60i_isp_writel(st1, isp->tdm_regs + TDM_INTERNAL_STATUS1_REG);
 
 		dev_warn_ratelimited(isp->dev,
 				     "TDM IRQ error status=0x%08x st0=0x%08x st1=0x%08x rx0_fe=0x%08x rx1_fe=0x%08x\n",
 				     status, st0, st1,
-				     readl(isp->tdm_regs + TDM_RX_FRAME_ERR_REG(0)),
-				     readl(isp->tdm_regs + TDM_RX_FRAME_ERR_REG(1)));
+				     sun60i_isp_readl(isp->tdm_regs + TDM_RX_FRAME_ERR_REG(0)),
+				     sun60i_isp_readl(isp->tdm_regs + TDM_RX_FRAME_ERR_REG(1)));
 	}
 
 	spin_unlock(&isp->lock);
 
 	return IRQ_HANDLED;
 }
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_tdm_irq_handler);
 
 static void sun60i_isp_tdm_free_ch_bufs(struct sun60i_isp_ch *ch)
 {
@@ -729,62 +767,69 @@ static int sun60i_isp_tdm_alloc_ch_bufs(struct sun60i_isp_ch *ch,
 }
 
 /* Must be called with isp->lock held */
-static void sun60i_isp_tdm_global_start(struct sun60i_isp_dev *isp)
+VISIBLE_IF_KUNIT
+void sun60i_isp_tdm_global_start(struct sun60i_isp_dev *isp)
 {
 	/* Global TDM200 offline mode configuration (staged enable per vendor BSP) */
-	writel(TDM_TOP_EN, isp->tdm_regs + TDM_GLOBAL_CFG0_REG);
-	writel(TDM_TOP_EN | TDM_EN, isp->tdm_regs + TDM_GLOBAL_CFG0_REG);
-	writel(TDM_TOP_EN | TDM_EN | TDM_RX_WORK_MODE_OFFLINE |
-	       (TDM_RX_CHN_LINEARX4 << TDM_RX_CHN_CFG_MODE_SHIFT) |
-	       (TDM_TX_CHN_NONE << TDM_TX_CHN_CFG_MODE_SHIFT),
-	       isp->tdm_regs + TDM_GLOBAL_CFG0_REG);
+	sun60i_isp_writel(TDM_TOP_EN, isp->tdm_regs + TDM_GLOBAL_CFG0_REG);
+	sun60i_isp_writel(TDM_TOP_EN | TDM_EN,
+			  isp->tdm_regs + TDM_GLOBAL_CFG0_REG);
+	sun60i_isp_writel(TDM_TOP_EN | TDM_EN | TDM_RX_WORK_MODE_OFFLINE |
+			  (TDM_RX_CHN_LINEARX4 << TDM_RX_CHN_CFG_MODE_SHIFT) |
+			  (TDM_TX_CHN_NONE << TDM_TX_CHN_CFG_MODE_SHIFT),
+			  isp->tdm_regs + TDM_GLOBAL_CFG0_REG);
 
 	/* TDM TX blanking, cycle timing, and FIFO depths */
-	writel(TDM_TX_HBLANK_OFFLINE & TDM_TX_H_BLANK_MASK,
-	       isp->tdm_regs + TDM_TX_CFG1_REG);
-	writel((TDM_TX_VBLANK_FE_OFFLINE << TDM_TX_V_BLANK_FE_SHIFT) |
-	       (TDM_TX_VBLANK_BE_OFFLINE << TDM_TX_V_BLANK_BE_SHIFT),
-	       isp->tdm_regs + TDM_TX_CFG2_REG);
-	writel(TDM_TX_T1_CYCLE_DEFAULT,
-	       isp->tdm_regs + TDM_TX_TIME1_CYCLE_REG);
-	writel(TDM_TX_T2_CYCLE_OFFLINE,
-	       isp->tdm_regs + TDM_TX_TIME2_CYCLE_REG);
-	writel((TDM_OFFLINE_HEAD_FIFO_DEPTH << TDM_TX_HEAD_FIFO_SHIFT) |
-	       (TDM_OFFLINE_DATA_FIFO_DEPTH << TDM_TX_DATA_FIFO_SHIFT),
-	       isp->tdm_regs + TDM_TX_FIFO_DEPTH_REG);
+	sun60i_isp_writel(TDM_TX_HBLANK_OFFLINE & TDM_TX_H_BLANK_MASK,
+			  isp->tdm_regs + TDM_TX_CFG1_REG);
+	sun60i_isp_writel((TDM_TX_VBLANK_FE_OFFLINE << TDM_TX_V_BLANK_FE_SHIFT) |
+			  (TDM_TX_VBLANK_BE_OFFLINE << TDM_TX_V_BLANK_BE_SHIFT),
+			  isp->tdm_regs + TDM_TX_CFG2_REG);
+	sun60i_isp_writel(TDM_TX_T1_CYCLE_DEFAULT,
+			  isp->tdm_regs + TDM_TX_TIME1_CYCLE_REG);
+	sun60i_isp_writel(TDM_TX_T2_CYCLE_OFFLINE,
+			  isp->tdm_regs + TDM_TX_TIME2_CYCLE_REG);
+	sun60i_isp_writel((TDM_OFFLINE_HEAD_FIFO_DEPTH << TDM_TX_HEAD_FIFO_SHIFT) |
+			  (TDM_OFFLINE_DATA_FIFO_DEPTH << TDM_TX_DATA_FIFO_SHIFT),
+			  isp->tdm_regs + TDM_TX_FIFO_DEPTH_REG);
 	/*
 	 * Like TDM_RX_CFG0_REG, TDM_TX_CAP_EN (bit 1) must be written in a
 	 * separate write after TDM_TX_EN (bit 0) is already asserted.
 	 */
-	writel(TDM_TX_EN, isp->tdm_regs + TDM_TX_CFG0_REG);
-	writel(TDM_TX_EN | TDM_TX_CAP_EN, isp->tdm_regs + TDM_TX_CFG0_REG);
+	sun60i_isp_writel(TDM_TX_EN, isp->tdm_regs + TDM_TX_CFG0_REG);
+	sun60i_isp_writel(TDM_TX_EN | TDM_TX_CAP_EN,
+			  isp->tdm_regs + TDM_TX_CFG0_REG);
 
 	/* Clear and unmask TDM interrupts */
-	writel(TDM_IRQ_ALL, isp->tdm_regs + TDM_INT_STATUS0_REG);
-	writel(0xffffffff, isp->tdm_regs + TDM_INTERNAL_STATUS0_REG);
-	writel(0xffffffff, isp->tdm_regs + TDM_INTERNAL_STATUS1_REG);
+	sun60i_isp_writel(TDM_IRQ_ALL, isp->tdm_regs + TDM_INT_STATUS0_REG);
+	sun60i_isp_writel(0xffffffff, isp->tdm_regs + TDM_INTERNAL_STATUS0_REG);
+	sun60i_isp_writel(0xffffffff, isp->tdm_regs + TDM_INTERNAL_STATUS1_REG);
 	if (isp->tdm_irq > 0)
-		writel(TDM_IRQ_ENABLE_MASK,
-		       isp->tdm_regs + TDM_INT_BYPASS0_REG);
+		sun60i_isp_writel(TDM_IRQ_ENABLE_MASK,
+				  isp->tdm_regs + TDM_INT_BYPASS0_REG);
 
 	isp->tdm_tx_frames = 0;
 	isp->tdm_active = true;
 }
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_tdm_global_start);
 
 /* Must be called with isp->lock held */
-static void sun60i_isp_tdm_global_stop(struct sun60i_isp_dev *isp)
+VISIBLE_IF_KUNIT
+void sun60i_isp_tdm_global_stop(struct sun60i_isp_dev *isp)
 {
-	writel(0, isp->tdm_regs + TDM_INT_BYPASS0_REG);
-	writel(TDM_IRQ_ALL, isp->tdm_regs + TDM_INT_STATUS0_REG);
-	writel(0, isp->tdm_regs + TDM_TX_CFG0_REG);
-	writel(0, isp->tdm_regs + TDM_GLOBAL_CFG0_REG);
-	writel(0xffffffff, isp->tdm_regs + TDM_INTERNAL_STATUS0_REG);
-	writel(0xffffffff, isp->tdm_regs + TDM_INTERNAL_STATUS1_REG);
+	sun60i_isp_writel(0, isp->tdm_regs + TDM_INT_BYPASS0_REG);
+	sun60i_isp_writel(TDM_IRQ_ALL, isp->tdm_regs + TDM_INT_STATUS0_REG);
+	sun60i_isp_writel(0, isp->tdm_regs + TDM_TX_CFG0_REG);
+	sun60i_isp_writel(0, isp->tdm_regs + TDM_GLOBAL_CFG0_REG);
+	sun60i_isp_writel(0xffffffff, isp->tdm_regs + TDM_INTERNAL_STATUS0_REG);
+	sun60i_isp_writel(0xffffffff, isp->tdm_regs + TDM_INTERNAL_STATUS1_REG);
 	isp->tdm_active = false;
 }
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_tdm_global_stop);
 
 /* Must be called with isp->lock held */
-static void sun60i_isp_tdm_rx_start(struct sun60i_isp_ch *ch)
+VISIBLE_IF_KUNIT
+void sun60i_isp_tdm_rx_start(struct sun60i_isp_ch *ch)
 {
 	struct sun60i_isp_dev *isp = ch->isp;
 	unsigned int id = ch->id;
@@ -796,13 +841,13 @@ static void sun60i_isp_tdm_rx_start(struct sun60i_isp_ch *ch)
 	int i;
 
 	/* TDM RX[id] geometry, FIFO depths, and packed line words */
-	writel(((height << TDM_RX_HEIGHT_SHIFT) & TDM_RX_HEIGHT_MASK) |
-	       ((width << TDM_RX_WIDTH_SHIFT) & TDM_RX_WIDTH_MASK),
-	       isp->tdm_regs + TDM_RX_CFG1_REG(id));
-	writel((TDM_OFFLINE_DATA_FIFO_DEPTH << TDM_RX_DATA_FIFO_DEPTH_SHIFT) |
-	       (TDM_OFFLINE_HEAD_FIFO_DEPTH << TDM_RX_HEAD_FIFO_DEPTH_SHIFT) |
-	       (line_words & TDM_RX_PKG_LINE_WORDS_MASK),
-	       isp->tdm_regs + TDM_RX_FIFO_DEPTH_REG(id));
+	sun60i_isp_writel(((height << TDM_RX_HEIGHT_SHIFT) & TDM_RX_HEIGHT_MASK) |
+			  ((width << TDM_RX_WIDTH_SHIFT) & TDM_RX_WIDTH_MASK),
+			  isp->tdm_regs + TDM_RX_CFG1_REG(id));
+	sun60i_isp_writel((TDM_OFFLINE_DATA_FIFO_DEPTH << TDM_RX_DATA_FIFO_DEPTH_SHIFT) |
+			  (TDM_OFFLINE_HEAD_FIFO_DEPTH << TDM_RX_HEAD_FIFO_DEPTH_SHIFT) |
+			  (line_words & TDM_RX_PKG_LINE_WORDS_MASK),
+			  isp->tdm_regs + TDM_RX_FIFO_DEPTH_REG(id));
 
 	/* Configure RX[id] and enable RX before pushing DMA buffer addresses */
 	cfg0 = (TDM_INPUT_10BIT << TDM_RX_INPUT_BIT_SHIFT) |
@@ -810,7 +855,8 @@ static void sun60i_isp_tdm_rx_start(struct sun60i_isp_ch *ch)
 	       (TDM_DDRSIZE_512B << TDM_RX_MIN_DDR_SIZE_SHIFT) |
 	       ((TDM_OFFLINE_BUF_NUM - 1) << TDM_RX_BUF_NUM_SHIFT) |
 	       TDM_RX_PKG_EN | TDM_RX_TX_EN;
-	writel(cfg0 | TDM_RX_EN, isp->tdm_regs + TDM_RX_CFG0_REG(id));
+	sun60i_isp_writel(cfg0 | TDM_RX_EN,
+			  isp->tdm_regs + TDM_RX_CFG0_REG(id));
 
 	/*
 	 * TDM_RX_CFG2 feeds a 16-entry address ring whose write pointer is
@@ -821,20 +867,21 @@ static void sun60i_isp_tdm_rx_start(struct sun60i_isp_ch *ch)
 	 * addresses of a previous session's freed buffers.
 	 */
 	for (i = 0; i < TDM_RX_ADDR_RING_LEN; i++)
-		writel(i < TDM_OFFLINE_BUF_NUM ? ch->tdm_dma[i] >> 2 : 0,
-		       isp->tdm_regs + TDM_RX_CFG2_REG(id));
+		sun60i_isp_writel(i < TDM_OFFLINE_BUF_NUM ? ch->tdm_dma[i] >> 2 : 0,
+				  isp->tdm_regs + TDM_RX_CFG2_REG(id));
 
 	/*
 	 * TDM200 requires TDM_RX_CAP_EN (bit 1) to be set in a separate write
 	 * after TDM_RX_EN (bit 0) is already asserted; writing both together
 	 * drops CAP_EN on A733 silicon.
 	 */
-	writel(cfg0 | TDM_RX_EN | TDM_RX_CAP_EN,
-	       isp->tdm_regs + TDM_RX_CFG0_REG(id));
+	sun60i_isp_writel(cfg0 | TDM_RX_EN | TDM_RX_CAP_EN,
+			  isp->tdm_regs + TDM_RX_CFG0_REG(id));
 
 	ch->tdm_rx_frames = 0;
 	ch->tdm_rx_active = true;
 }
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_tdm_rx_start);
 
 /* Must be called with isp->lock held */
 static void sun60i_isp_tdm_rx_stop(struct sun60i_isp_ch *ch)
@@ -845,17 +892,17 @@ static void sun60i_isp_tdm_rx_stop(struct sun60i_isp_ch *ch)
 	dev_dbg(isp->dev,
 		"TDM ch%u stop: gcfg=0x%08x ist=0x%08x rx_cfg=0x%08x rx_fe=0x%08x rx_st=0x%08x tx_cfg=0x%08x tx_st=0x%08x rx_f=%lu tx_f=%llu isp_f=%llu\n",
 		id,
-		readl(isp->tdm_regs + TDM_GLOBAL_CFG0_REG),
-		readl(isp->tdm_regs + TDM_INT_STATUS0_REG),
-		readl(isp->tdm_regs + TDM_RX_CFG0_REG(id)),
-		readl(isp->tdm_regs + TDM_RX_FRAME_ERR_REG(id)),
-		readl(isp->tdm_regs + TDM_RX_STATUS_REG(id)),
-		readl(isp->tdm_regs + TDM_TX_CFG0_REG),
-		readl(isp->tdm_regs + TDM_TX_CTRL_ST_REG),
+		sun60i_isp_readl(isp->tdm_regs + TDM_GLOBAL_CFG0_REG),
+		sun60i_isp_readl(isp->tdm_regs + TDM_INT_STATUS0_REG),
+		sun60i_isp_readl(isp->tdm_regs + TDM_RX_CFG0_REG(id)),
+		sun60i_isp_readl(isp->tdm_regs + TDM_RX_FRAME_ERR_REG(id)),
+		sun60i_isp_readl(isp->tdm_regs + TDM_RX_STATUS_REG(id)),
+		sun60i_isp_readl(isp->tdm_regs + TDM_TX_CFG0_REG),
+		sun60i_isp_readl(isp->tdm_regs + TDM_TX_CTRL_ST_REG),
 		ch->tdm_rx_frames, isp->tdm_tx_frames,
 		(u64)ch->frame_sequence + 1);
 
-	writel(0, isp->tdm_regs + TDM_RX_CFG0_REG(id));
+	sun60i_isp_writel(0, isp->tdm_regs + TDM_RX_CFG0_REG(id));
 	ch->tdm_rx_active = false;
 }
 
@@ -896,8 +943,9 @@ static void sun60i_isp_set_stat_grid(u32 *load, unsigned int start_reg,
  * the AWB grid is the setting that does not fit the frame. The width and
  * height limits of set_fmt keep every window within its register field.
  */
-static void sun60i_isp_init_stat_windows(struct sun60i_isp_ch *ch, u32 *load,
-					 u32 width, u32 height)
+VISIBLE_IF_KUNIT
+void sun60i_isp_init_stat_windows(struct sun60i_isp_ch *ch, u32 *load,
+				  u32 width, u32 height)
 {
 	u32 ae_w, ae_h, awb_w, awb_h;
 
@@ -953,6 +1001,7 @@ static void sun60i_isp_init_stat_windows(struct sun60i_isp_ch *ch, u32 *load,
 		"ch%u stats: AE %ux%u windows, AWB %ux%u windows, HIST0 %ux%u\n",
 		ch->id, ae_w, ae_h, awb_w, awb_h, width, height);
 }
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_init_stat_windows);
 
 /*
  * Build the default load image in ch->load_img for the current format. Each
@@ -961,8 +1010,9 @@ static void sun60i_isp_init_stat_windows(struct sun60i_isp_ch *ch, u32 *load,
  * c3_isp_params_pre_cfg(). BLC stays disabled (default MODULE_BYPASS1 has
  * only WB): userspace sends the sensor black level in a params buffer.
  */
-static void sun60i_isp_init_load_image(struct sun60i_isp_ch *ch,
-				       u32 width, u32 height)
+VISIBLE_IF_KUNIT
+void sun60i_isp_init_load_image(struct sun60i_isp_ch *ch,
+				u32 width, u32 height)
 {
 	struct sun60i_isp_dev *isp = ch->isp;
 	u32 bayer = sun60i_isp_mbus_to_bayer(ch->format.code);
@@ -1031,6 +1081,7 @@ static void sun60i_isp_init_load_image(struct sun60i_isp_ch *ch,
 		gamma[i] = v | (v << 10) | (v << 20);
 	}
 }
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_init_load_image);
 
 static int sun60i_isp_hw_power_on(struct sun60i_isp_dev *isp)
 {
@@ -1088,7 +1139,8 @@ static void sun60i_isp_hw_power_off(struct sun60i_isp_dev *isp)
  * ISP still reads the TDM buffers and writes the save buffer of a frame it
  * has started.
  */
-static bool sun60i_isp_ch_busy(u32 inter1, unsigned int id)
+VISIBLE_IF_KUNIT
+bool sun60i_isp_ch_busy(u32 inter1, unsigned int id)
 {
 	u32 state = FIELD_GET(ISP_INTER1_STATUS, inter1);
 
@@ -1099,20 +1151,24 @@ static bool sun60i_isp_ch_busy(u32 inter1, unsigned int id)
 	       state == ISP_INTER1_WRITE_SDRAM ||
 	       state == ISP_INTER1_FINISH_END_WAIT;
 }
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_ch_busy);
 
-static void sun60i_isp_wait_idle(struct sun60i_isp_ch *ch)
+VISIBLE_IF_KUNIT
+void sun60i_isp_wait_idle(struct sun60i_isp_ch *ch)
 {
 	struct sun60i_isp_dev *isp = ch->isp;
 	u32 val;
 	int ret;
 
-	ret = readl_poll_timeout(ch->ahb + ISP_AHB_INTER_STAT1, val,
+	ret = readx_poll_timeout(sun60i_isp_readl,
+				 ch->ahb + ISP_AHB_INTER_STAT1, val,
 				 !sun60i_isp_ch_busy(val, ch->id),
 				 500, SUN60I_ISP_STOP_TIMEOUT_US);
 	if (ret)
 		dev_warn(isp->dev, "ch%u: ISP still busy at stop (0x%08x)\n",
 			 ch->id, val);
 }
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_wait_idle);
 
 /*
  * After a TDM RX channel is disabled, TX may still read its last frame from
@@ -1137,8 +1193,10 @@ static void sun60i_isp_tdm_wait_tx_done(struct sun60i_isp_dev *isp)
 					 READ_ONCE(isp->tdm_tx_frames) != frames,
 					 timeout) ? 0 : -ETIMEDOUT;
 	} else {
-		writel(TDM_IRQ_TX_FRM_DONE, isp->tdm_regs + TDM_INT_STATUS0_REG);
-		ret = readl_poll_timeout(isp->tdm_regs + TDM_INT_STATUS0_REG,
+		sun60i_isp_writel(TDM_IRQ_TX_FRM_DONE,
+				  isp->tdm_regs + TDM_INT_STATUS0_REG);
+		ret = readx_poll_timeout(sun60i_isp_readl,
+					 isp->tdm_regs + TDM_INT_STATUS0_REG,
 					 val, val & TDM_IRQ_TX_FRM_DONE,
 					 1000, SUN60I_ISP_STOP_TIMEOUT_US);
 	}
@@ -1162,9 +1220,9 @@ static void sun60i_isp_stream_stop(struct sun60i_isp_ch *ch)
 	spin_lock_irqsave(&isp->lock, flags);
 	if (ch->tdm_rx_active)
 		sun60i_isp_tdm_rx_stop(ch);
-	writel(0, ch->ahb + ISP_AHB_CFG0);
-	writel(0, ch->ahb + ISP_AHB_INT_BYPASS);
-	writel(0xffffffff, ch->ahb + ISP_AHB_INT_STATUS);
+	sun60i_isp_writel(0, ch->ahb + ISP_AHB_CFG0);
+	sun60i_isp_writel(0, ch->ahb + ISP_AHB_INT_BYPASS);
+	sun60i_isp_writel(0xffffffff, ch->ahb + ISP_AHB_INT_STATUS);
 	ch->streaming = false;
 	isp->stream_count--;
 	last = isp->stream_count == 0;
@@ -1180,7 +1238,7 @@ static void sun60i_isp_stream_stop(struct sun60i_isp_ch *ch)
 			sun60i_isp_tdm_wait_tx_done(isp);
 	} else {
 		spin_lock_irqsave(&isp->lock, flags);
-		writel(0, isp->regs + ISP_TOP_CFG0_REG);
+		sun60i_isp_writel(0, isp->regs + ISP_TOP_CFG0_REG);
 		if (isp->tdm_active)
 			sun60i_isp_tdm_global_stop(isp);
 		spin_unlock_irqrestore(&isp->lock, flags);
@@ -1210,16 +1268,17 @@ static void sun60i_isp_stream_stop(struct sun60i_isp_ch *ch)
  * as the vendor driver does (sunxi_isp_subdev_init()). Keep the first
  * non-zero value. Called with stream_lock held and the ISP powered.
  */
-static void sun60i_isp_read_version(struct sun60i_isp_dev *isp)
+VISIBLE_IF_KUNIT
+void sun60i_isp_read_version(struct sun60i_isp_dev *isp)
 {
 	u32 ver;
 
 	if (isp->isp_ver)
 		return;
 
-	writel(ISP_TOP_VER_RD_EN, isp->regs + ISP_TOP_CFG0_REG);
-	ver = readl(isp->regs + ISP_VER_CFG_REG);
-	writel(0, isp->regs + ISP_TOP_CFG0_REG);
+	sun60i_isp_writel(ISP_TOP_VER_RD_EN, isp->regs + ISP_TOP_CFG0_REG);
+	ver = sun60i_isp_readl(isp->regs + ISP_VER_CFG_REG);
+	sun60i_isp_writel(0, isp->regs + ISP_TOP_CFG0_REG);
 
 	if (!ver) {
 		dev_dbg(isp->dev, "ISP version reads 0\n");
@@ -1231,6 +1290,7 @@ static void sun60i_isp_read_version(struct sun60i_isp_dev *isp)
 		 FIELD_GET(ISP_VER_BIG_MASK, ver),
 		 FIELD_GET(ISP_VER_SMALL_MASK, ver));
 }
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_read_version);
 
 static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
 {
@@ -1315,15 +1375,16 @@ static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
 		ch->ready_params = NULL;
 
 		/* Configure per-channel base physical addresses (>> 2 shift) */
-		writel(ch->save_dma >> 2, ch->ahb + ISP_AHB_SAVE_ADDR);
-		writel(ch->load_dma[0] >> 2, ch->ahb + ISP_AHB_LOAD_ADDR);
+		sun60i_isp_writel(ch->save_dma >> 2, ch->ahb + ISP_AHB_SAVE_ADDR);
+		sun60i_isp_writel(ch->load_dma[0] >> 2,
+				  ch->ahb + ISP_AHB_LOAD_ADDR);
 		if (isp->variant->has_save_load_reg)
-			writel(ch->save_load_dma >> 2,
-			       ch->ahb + ISP_AHB_SAVE_LOAD_ADDR);
+			sun60i_isp_writel(ch->save_load_dma >> 2,
+					  ch->ahb + ISP_AHB_SAVE_LOAD_ADDR);
 
 		/* Clear pending IRQs and unmask operational and error interrupts */
-		writel(0xffffffff, ch->ahb + ISP_AHB_INT_STATUS);
-		writel(ISP_IRQ_ENABLE_MASK, ch->ahb + ISP_AHB_INT_BYPASS);
+		sun60i_isp_writel(0xffffffff, ch->ahb + ISP_AHB_INT_STATUS);
+		sun60i_isp_writel(ISP_IRQ_ENABLE_MASK, ch->ahb + ISP_AHB_INT_BYPASS);
 
 		/* Start global TDM200, then this channel's TDM200 RX, then ISP TOP */
 		if (first_stream && use_tdm)
@@ -1334,18 +1395,19 @@ static int sun60i_isp_s_stream(struct v4l2_subdev *sd, int enable)
 
 		if (first_stream) {
 			val = ISP_TOP_EN;
-			writel(val, isp->regs + ISP_TOP_CFG0_REG);
+			sun60i_isp_writel(val, isp->regs + ISP_TOP_CFG0_REG);
 			if (use_tdm) {
 				val |= ISP_TOP_MODE_OFFLINE;
-				writel(val, isp->regs + ISP_TOP_CFG0_REG);
+				sun60i_isp_writel(val,
+						  isp->regs + ISP_TOP_CFG0_REG);
 			}
 			val |= ISP_TOP_CAP_EN;
-			writel(val, isp->regs + ISP_TOP_CFG0_REG);
+			sun60i_isp_writel(val, isp->regs + ISP_TOP_CFG0_REG);
 		}
 
 		/* Arm Gamma LUT and trigger per-channel capture start */
 		val = ISP_AHB_GAMMA_UPDATE | ISP_AHB_PARA_READY | ISP_AHB_CAP_EN;
-		writel(val, ch->ahb + ISP_AHB_CFG0);
+		sun60i_isp_writel(val, ch->ahb + ISP_AHB_CFG0);
 
 		ch->streaming = true;
 		/* The first PARA_LOAD starts frame 0 */
@@ -1376,9 +1438,10 @@ static bool sun60i_isp_is_meta_pad(unsigned int pad)
 	return pad == SUN60I_ISP_PAD_PARAMS || pad == SUN60I_ISP_PAD_STATS;
 }
 
-static int sun60i_isp_enum_mbus_code(struct v4l2_subdev *sd,
-				     struct v4l2_subdev_state *state,
-				     struct v4l2_subdev_mbus_code_enum *code)
+VISIBLE_IF_KUNIT
+int sun60i_isp_enum_mbus_code(struct v4l2_subdev *sd,
+			      struct v4l2_subdev_state *state,
+			      struct v4l2_subdev_mbus_code_enum *code)
 {
 	if (code->pad == SUN60I_ISP_PAD_SINK) {
 		if (code->index >= ARRAY_SIZE(sun60i_isp_sink_formats))
@@ -1395,10 +1458,12 @@ static int sun60i_isp_enum_mbus_code(struct v4l2_subdev *sd,
 
 	return 0;
 }
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_enum_mbus_code);
 
-static int sun60i_isp_enum_frame_size(struct v4l2_subdev *sd,
-				      struct v4l2_subdev_state *state,
-				      struct v4l2_subdev_frame_size_enum *fse)
+VISIBLE_IF_KUNIT
+int sun60i_isp_enum_frame_size(struct v4l2_subdev *sd,
+			       struct v4l2_subdev_state *state,
+			       struct v4l2_subdev_frame_size_enum *fse)
 {
 	/* The params and stats pads carry no frame size, as rkisp1 */
 	if (sun60i_isp_is_meta_pad(fse->pad))
@@ -1421,6 +1486,7 @@ static int sun60i_isp_enum_frame_size(struct v4l2_subdev *sd,
 
 	return 0;
 }
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_enum_frame_size);
 
 /* The source has the sink size: the ISP has no scaler or crop here */
 static void sun60i_isp_propagate(struct v4l2_subdev_state *state)
@@ -1441,9 +1507,10 @@ static void sun60i_isp_propagate(struct v4l2_subdev_state *state)
 	src->quantization = V4L2_QUANTIZATION_DEFAULT;
 }
 
-static int sun60i_isp_set_fmt(struct v4l2_subdev *sd,
-			      struct v4l2_subdev_state *state,
-			      struct v4l2_subdev_format *fmt)
+VISIBLE_IF_KUNIT
+int sun60i_isp_set_fmt(struct v4l2_subdev *sd,
+		       struct v4l2_subdev_state *state,
+		       struct v4l2_subdev_format *fmt)
 {
 	struct sun60i_isp_ch *ch = to_sun60i_isp_ch(sd);
 	struct v4l2_mbus_framefmt *sink;
@@ -1478,9 +1545,11 @@ static int sun60i_isp_set_fmt(struct v4l2_subdev *sd,
 
 	return 0;
 }
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_set_fmt);
 
-static int sun60i_isp_init_state(struct v4l2_subdev *sd,
-				 struct v4l2_subdev_state *state)
+VISIBLE_IF_KUNIT
+int sun60i_isp_init_state(struct v4l2_subdev *sd,
+			  struct v4l2_subdev_state *state)
 {
 	struct v4l2_mbus_framefmt *fmt;
 	unsigned int pad;
@@ -1508,6 +1577,7 @@ static int sun60i_isp_init_state(struct v4l2_subdev *sd,
 
 	return 0;
 }
+EXPORT_SYMBOL_IF_KUNIT(sun60i_isp_init_state);
 
 static int sun60i_isp_subscribe_event(struct v4l2_subdev *sd,
 				      struct v4l2_fh *fh,
@@ -1835,7 +1905,8 @@ static void sun60i_isp_stats_stop_streaming(struct vb2_queue *q)
 	ch->stats.streaming = false;
 	streaming = ch->streaming;
 	if (streaming)
-		writel(ch->save_dma >> 2, ch->ahb + ISP_AHB_SAVE_ADDR);
+		sun60i_isp_writel(ch->save_dma >> 2,
+				  ch->ahb + ISP_AHB_SAVE_ADDR);
 	next = ch->stats_next;
 	ch->stats_next = NULL;
 	saves = ch->stats_saves;
