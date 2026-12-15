@@ -591,7 +591,15 @@ static int cedrus_enc_h264_buffer_setup(struct cedrus_context *cedrus_ctx,
 			    ALIGN(width_mbs, 32) * 2;
 	subpix_size_height = (height_mbs * 16 + 72) / 8;
 
-	h264_buffer->subpix_size = subpix_size_width * subpix_size_height;
+	/*
+	 * A733 VE writes a quarter-resolution subpixel buffer (~w*h/4), matching
+	 * cedrus_enc_h265; the legacy formula above (~50 KiB at 1080p) overflows
+	 * into the adjacent CMA reconstruction buffer and corrupts P-frames.
+	 */
+	h264_buffer->subpix_size = max_t(unsigned int,
+					 subpix_size_width * subpix_size_height,
+					 ALIGN(width_mbs * 16 * height_mbs * 16 / 4 + SZ_16K,
+					       SZ_4K));
 
 	h264_buffer->subpix = dma_alloc_attrs(dev, h264_buffer->subpix_size,
 					      &h264_buffer->subpix_dma,
