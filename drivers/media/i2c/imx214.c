@@ -1226,13 +1226,6 @@ static int imx214_get_frame_interval(struct v4l2_subdev *subdev,
 				     struct v4l2_subdev_state *sd_state,
 				     struct v4l2_subdev_frame_interval *fival)
 {
-	/*
-	 * FIXME: Implement support for V4L2_SUBDEV_FORMAT_TRY, using the V4L2
-	 * subdev active state API.
-	 */
-	if (fival->which != V4L2_SUBDEV_FORMAT_ACTIVE)
-		return -EINVAL;
-
 	fival->interval.numerator = 1;
 	fival->interval.denominator = IMX214_FPS;
 
@@ -1258,13 +1251,15 @@ static int imx214_enum_frame_interval(struct v4l2_subdev *subdev,
 	if (fie->index != 0)
 		return -EINVAL;
 
+	if (fie->code != imx214_get_format_code(imx214))
+		return -EINVAL;
+
 	mode = v4l2_find_nearest_size(imx214_modes,
 				ARRAY_SIZE(imx214_modes), width, height,
 				fie->width, fie->height);
+	if (mode->width != fie->width || mode->height != fie->height)
+		return -EINVAL;
 
-	fie->code = imx214_get_format_code(imx214);
-	fie->width = mode->width;
-	fie->height = mode->height;
 	fie->interval.numerator = 1;
 	fie->interval.denominator = IMX214_FPS;
 
