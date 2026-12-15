@@ -18,6 +18,9 @@
 #include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
 #include <linux/reset.h>
+#ifdef CONFIG_SUNXI_SRAM
+#include <linux/soc/sunxi/sunxi_sram.h>
+#endif
 #include <linux/thermal.h>
 
 #include <drm/drm_print.h>
@@ -2090,6 +2093,13 @@ static const struct of_device_id etnaviv_gpu_match[] = {
 };
 MODULE_DEVICE_TABLE(of, etnaviv_gpu_match);
 
+#ifdef CONFIG_SUNXI_SRAM
+static void etnaviv_sunxi_sram_release(void *data)
+{
+	sunxi_sram_release(data);
+}
+#endif
+
 static int etnaviv_gpu_platform_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -2108,6 +2118,20 @@ static int etnaviv_gpu_platform_probe(struct platform_device *pdev)
 	gpu->mmio = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(gpu->mmio))
 		return PTR_ERR(gpu->mmio);
+
+#ifdef CONFIG_SUNXI_SRAM
+	if (of_property_present(dev->of_node, "allwinner,sram")) {
+		err = sunxi_sram_claim(dev);
+		if (err)
+			return dev_err_probe(dev, err,
+					     "failed to claim sunxi SRAM\n");
+
+		err = devm_add_action_or_reset(dev, etnaviv_sunxi_sram_release,
+					       dev);
+		if (err)
+			return err;
+	}
+#endif
 
 
 	/* Get Reset: */
@@ -2170,6 +2194,7 @@ static int etnaviv_gpu_platform_probe(struct platform_device *pdev)
 
 	err = component_add(dev, &gpu_ops);
 	if (err < 0) {
+		pm_runtime_disable(dev);
 		dev_err(dev, "failed to register component: %d\n", err);
 		return err;
 	}
