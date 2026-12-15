@@ -660,6 +660,11 @@
 			#address-cells = <1>;
 			#size-cells = <1>;
 			ranges;
+
+			vip_sram: sram-section@0 {
+				compatible = "allwinner,sun60i-a733-sram-npu";
+				reg = <0x0 0x80000>;
+			};
 		};
 
 		msgbox: mailbox@3004000 {
@@ -694,6 +699,7 @@
 			compatible = "vivante,gc";
 			reg = <0x03600000 0x1000>;
 			interrupts = <GIC_SPI 65 IRQ_TYPE_LEVEL_HIGH>;
+			allwinner,sram = <&vip_sram 1>;
 			clocks = <&ccu CLK_MBUS_NPU>,
 				 <&ccu CLK_NPU>,
 				 <&ccu CLK_BUS_NPU>;
