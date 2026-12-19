@@ -661,9 +661,18 @@
 			#size-cells = <1>;
 			ranges;
 
-			vip_sram: sram-section@0 {
-				compatible = "allwinner,sun60i-a733-sram-npu";
-				reg = <0x0 0x80000>;
+			/* Shared SRAM, mapped to the CPU/E902 or to the NPU */
+			sram@74000 {
+				compatible = "mmio-sram";
+				reg = <0x00074000 0x80000>;
+				#address-cells = <1>;
+				#size-cells = <1>;
+				ranges = <0 0x00074000 0x80000>;
+
+				vip_sram: sram-section@0 {
+					compatible = "allwinner,sun60i-a733-sram-npu";
+					reg = <0x0 0x80000>;
+				};
 			};
 		};
 
