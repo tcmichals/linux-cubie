@@ -209,8 +209,14 @@
 		regulators {
 			reg_dcdc2: dcdc2 {
 				regulator-name = "vdd-gpu-npu";
-				regulator-min-microvolt = <500000>;
-				regulator-max-microvolt = <1540000>;
+				/*
+				 * The NPU runs at 1008 MHz, which the vendor
+				 * npu-opp-table rates at 960 mV for this
+				 * board's speed bin (vf0000); the 800 mV
+				 * boot value is the vendor's 492 MHz point.
+				 */
+				regulator-min-microvolt = <960000>;
+				regulator-max-microvolt = <960000>;
 				regulator-always-on;
 			};
 
