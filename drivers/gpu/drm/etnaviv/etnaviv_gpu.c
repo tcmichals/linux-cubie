@@ -1697,15 +1697,22 @@ static void dump_mmu_fault(struct etnaviv_gpu *gpu)
  */
 #define ETNAVIV_NPU_IDLE_NOT_FE		0x7ffffffe
 #define ETNAVIV_NPU_IDLE_POLL_US	10
-#define ETNAVIV_NPU_IDLE_TIMEOUT_US	5000
+/* The vendor driver waits up to 100 ms for idle */
+#define ETNAVIV_NPU_IDLE_TIMEOUT_US	100000
 
 static u32 etnaviv_npu_read_idle(struct etnaviv_gpu *gpu)
 {
 	return gpu_read(gpu, VIVS_HI_IDLE_STATE);
 }
 
+/*
+ * Returns 0 once the core is idle, or -ETIMEDOUT. The core may also be busy
+ * with the next queued job, so a timeout does not prove that this job is
+ * still running; it is still reported as an error on the fences, because
+ * their output cannot be trusted to be complete.
+ */
 VISIBLE_IF_KUNIT
-void etnaviv_npu_wait_idle(struct etnaviv_gpu *gpu)
+int etnaviv_npu_wait_idle(struct etnaviv_gpu *gpu)
 {
 	ktime_t start = ktime_get();
 	u32 idle, us;
@@ -1727,12 +1734,14 @@ void etnaviv_npu_wait_idle(struct etnaviv_gpu *gpu)
 				     "NPU not idle after completion event: 0x%08x\n",
 				     idle);
 	}
+
+	return ret;
 }
 EXPORT_SYMBOL_IF_KUNIT(etnaviv_npu_wait_idle);
 
-/* Signal the fences of the completed events in @intr */
+/* Signal the fences of the completed events in @intr, with @error if not 0 */
 static void etnaviv_gpu_complete_events(struct etnaviv_gpu *gpu, u32 intr,
-					ktime_t now)
+					ktime_t now, int error)
 {
 	int event;
 
@@ -1767,6 +1776,8 @@ static void etnaviv_gpu_complete_events(struct etnaviv_gpu *gpu, u32 intr,
 		 */
 		if (fence_after(fence->seqno, gpu->completed_fence))
 			gpu->completed_fence = fence->seqno;
+		if (error)
+			dma_fence_set_error(fence, error);
 		dma_fence_signal_timestamp(fence, now);
 
 		event_free(gpu, event);
@@ -1805,7 +1816,7 @@ irqreturn_t etnaviv_gpu_irq_handler(int irq, void *data)
 			return IRQ_WAKE_THREAD;
 		}
 
-		etnaviv_gpu_complete_events(gpu, intr, now);
+		etnaviv_gpu_complete_events(gpu, intr, now, 0);
 
 		ret = IRQ_HANDLED;
 	}
@@ -1824,8 +1835,8 @@ irqreturn_t etnaviv_gpu_irq_thread(int irq, void *data)
 	if (!intr)
 		return IRQ_HANDLED;
 
-	etnaviv_npu_wait_idle(gpu);
-	etnaviv_gpu_complete_events(gpu, intr, ktime_get());
+	etnaviv_gpu_complete_events(gpu, intr, ktime_get(),
+				    etnaviv_npu_wait_idle(gpu));
 
 	return IRQ_HANDLED;
 }

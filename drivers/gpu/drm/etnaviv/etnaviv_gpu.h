@@ -194,7 +194,7 @@ static inline u32 gpu_fix_power_address(struct etnaviv_gpu *gpu, u32 reg)
 int etnaviv_hw_reset(struct etnaviv_gpu *gpu);
 void etnaviv_gpu_enable_mlcg(struct etnaviv_gpu *gpu);
 bool etnaviv_npu_needs_idle_wait(struct etnaviv_gpu *gpu);
-void etnaviv_npu_wait_idle(struct etnaviv_gpu *gpu);
+int etnaviv_npu_wait_idle(struct etnaviv_gpu *gpu);
 irqreturn_t etnaviv_gpu_irq_handler(int irq, void *data);
 irqreturn_t etnaviv_gpu_irq_thread(int irq, void *data);
 #endif

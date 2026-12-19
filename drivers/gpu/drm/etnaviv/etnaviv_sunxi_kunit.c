@@ -530,13 +530,30 @@ static void test_npu_threaded_irq_and_wait_idle(struct kunit *test)
 	KUNIT_EXPECT_NULL(test, ctx->gpu.event[3].fence);
 	dma_fence_put(fence);
 
-	/* Any non-FE bit still 0 (0x7ffffffc) causes wait_idle timeout */
+	/*
+	 * Any non-FE bit still 0 (0x7ffffffc) times out the idle wait: the
+	 * fence is still signalled, so waiters do not hang, but with
+	 * -ETIMEDOUT, because the job's output may be incomplete.
+	 */
+	fence = kzalloc_obj(*fence);
+	KUNIT_ASSERT_NOT_NULL(test, fence);
+	dma_fence_init(fence, &etna_kunit_fence_ops, &fence_lock, 1, 11);
+	set_bit(4, ctx->gpu.event_bitmap);
+	ctx->gpu.event[4].fence = fence;
+	ctx->regs[VIVS_HI_INTR_ACKNOWLEDGE / 4] = BIT(4);
+	pm_runtime_get_noresume(ctx->gpu.dev);
 	ctx->idle_seq_len = 0;
 	ctx->idle_seq_idx = 0;
 	ctx->idle_default = 0x7ffffffc;
-	etnaviv_npu_wait_idle(&ctx->gpu);
+
+	KUNIT_EXPECT_EQ(test, etnaviv_gpu_irq_handler(10, &ctx->gpu),
+			IRQ_WAKE_THREAD);
+	KUNIT_EXPECT_EQ(test, etnaviv_gpu_irq_thread(10, &ctx->gpu), IRQ_HANDLED);
 	KUNIT_EXPECT_EQ(test, ctx->gpu.npu_idle_waits, 2ULL);
 	KUNIT_EXPECT_EQ(test, ctx->gpu.npu_idle_timeouts, 1ULL);
+	KUNIT_EXPECT_TRUE(test, dma_fence_is_signaled(fence));
+	KUNIT_EXPECT_EQ(test, fence->error, -ETIMEDOUT);
+	dma_fence_put(fence);
 }
 
 static bool cmdbuf_has_load_state(const u32 *words, unsigned int nwords,
