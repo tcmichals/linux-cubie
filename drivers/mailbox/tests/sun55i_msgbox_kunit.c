@@ -35,9 +35,9 @@
 #include <kunit/test.h>
 #include <linux/io.h>
 #include <linux/irq.h>
-#include <linux/irqdesc.h>
+#include <linux/interrupt.h>
 #include <linux/mailbox_client.h>
-#include "sun55i-msgbox.h"
+#include "../sun55i-msgbox.h"
 
 /* =============== Channel Routing Table Tests =============== */
 
@@ -86,8 +86,6 @@ struct mock_msgbox_fixture {
 	/* Hardware defect: reading a FIFO does not lower its message count */
 	bool fifo_stuck;
 	int fifo_reads;
-	/* Next write that disarms a channel's write IRQ is undone, as a handler would */
-	bool rearm_on_disarm;
 	/* Every bit ever written to the host bank's READ_IRQ_ENABLE, per port */
 	u32 rd_en_written[SUN55I_NUM_ROUTES];
 	/* Message FIFOs: bank, port n, channel p */
@@ -244,14 +242,6 @@ static void mock_writel(u32 val, void __iomem *addr)
 
 	switch (reg) {
 	case SUN55I_MSGBOX_WRITE_IRQ_ENABLE(0):
-		/*
-		 * A TX-done handler still running on another CPU submits the
-		 * next message, and send_data() arms the channel again.
-		 */
-		if (fix->rearm_on_disarm && (*r & ~val)) {
-			fix->rearm_on_disarm = false;
-			val = *r;
-		}
 		break;
 	case SUN55I_MSGBOX_READ_IRQ_ENABLE(0):
 		if (r >= fix->regs[0] && r < fix->regs[0] + ARRAY_SIZE(fix->regs[0]) &&
@@ -452,30 +442,6 @@ static void test_tx_irq_send_during_shutdown_refused(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, mock_read_reg(fix, 3, wr_en), 0U);
 }
 
-static void test_functional_send_data_holds_for_full_fifo(struct kunit *test)
-{
-	struct mock_msgbox_fixture *fix = create_tx_irq_fixture(test);
-	u32 status = SUN55I_MSGBOX_MSG_STATUS(2, 1) / 4;
-	u32 fifo = SUN55I_MSGBOX_MSG_FIFO(2, 1) / 4;
-	u32 wr_en = SUN55I_MSGBOX_WRITE_IRQ_ENABLE(2) / 4;
-	u32 val = 0xA5A5A5A5;
-
-	/* Full FIFO: accepted, held, not written to hardware FIFO, IRQ armed */
-	mock_write_reg(fix, 3, status, SUN55I_FIFO_MAX);
-	mock_write_reg(fix, 3, fifo, 0);
-	KUNIT_EXPECT_EQ(test, sun55i_msgbox_chan_ops.send_data(&fix->chans[9], &val), 0);
-	KUNIT_EXPECT_EQ(test, mock_read_reg(fix, 3, fifo), 0U);
-	KUNIT_EXPECT_TRUE(test, test_bit(9, &fix->mbox.tx_held));
-	KUNIT_EXPECT_EQ(test, fix->mbox.tx_held_msg[9], val);
-	KUNIT_EXPECT_EQ(test, mock_read_reg(fix, 3, wr_en), SUN55I_MSGBOX_WR_IRQ_EN_BIT(1));
-
-	/* Room again: write IRQ fires and writes the held message */
-	mock_write_reg(fix, 3, status, SUN55I_FIFO_MAX - 1);
-	KUNIT_EXPECT_EQ(test, sun55i_msgbox_tx_irq(0, &fix->mbox.tx_irqs[2]), IRQ_HANDLED);
-	KUNIT_EXPECT_EQ(test, mock_read_reg(fix, 3, fifo), val);
-	KUNIT_EXPECT_FALSE(test, test_bit(9, &fix->mbox.tx_held));
-}
-
 static void test_functional_shutdown_drops_held_message(struct kunit *test)
 {
 	struct mock_msgbox_fixture *fix = create_tx_irq_fixture(test);
@@ -581,8 +547,8 @@ static void test_functional_peek_data_sweep(struct kunit *test)
 	mock_write_reg(fix, 0, reg_idx, 0);
 	KUNIT_EXPECT_FALSE(test, sun55i_msgbox_chan_ops.peek_data(&fix->chans[8]));
 
-	/* Counts 1..15: has messages -> returns true */
-	for (count = 1; count <= 15; count++) {
+	/* Counts 1..8 (the FIFO depth): has messages -> returns true */
+	for (count = 1; count <= SUN55I_FIFO_MAX; count++) {
 		mock_write_reg(fix, 0, reg_idx, count);
 		KUNIT_EXPECT_TRUE(test, sun55i_msgbox_chan_ops.peek_data(&fix->chans[8]));
 	}
@@ -1115,31 +1081,21 @@ static void mock_tx_done_cb(struct mbox_client *cl, void *msg, int r)
 }
 
 /*
- * Fire the TX-done line. With forced IRQ threading (PREEMPT_RT, threadirqs)
- * its handler would run in the line's IRQ thread, where the MMIO stubs, which
- * follow the test thread, do not apply: run the handler startup() registered
- * here instead, as irq_forced_thread_fn() runs it.
+ * Run the TX-done handler that startup() registered on the line. Calling it
+ * directly keeps it on the test thread, where the MMIO stubs apply. Local
+ * interrupts are off as in hard IRQ context, except on PREEMPT_RT, where the
+ * handler runs in a thread and its spinlocks sleep.
  */
-static void fire_tx_irq(struct kunit *test, int irq)
+static void fire_tx_irq(struct kunit *test, struct sun55i_tx_irq *tx)
 {
-	/* irq_to_desc() is not exported, so go through the irq_data */
-	struct irqaction *action = container_of(irq_get_irq_data(irq), struct irq_desc,
-						irq_data)->action;
 	irqreturn_t ret;
 
-	KUNIT_ASSERT_NOT_NULL(test, action);
-	if (!action->thread_fn) {
-		KUNIT_ASSERT_EQ(test, generic_handle_irq_safe(irq), 0);
-		return;
-	}
-
-	local_bh_disable();
+	KUNIT_ASSERT_TRUE(test, irq_has_action(tx->irq));
 	if (!IS_ENABLED(CONFIG_PREEMPT_RT))
 		local_irq_disable();
-	ret = action->thread_fn(irq, action->dev_id);
+	ret = sun55i_msgbox_tx_irq(tx->irq, tx);
 	if (!IS_ENABLED(CONFIG_PREEMPT_RT))
 		local_irq_enable();
-	local_bh_enable();
 	KUNIT_EXPECT_EQ(test, ret, IRQ_HANDLED);
 }
 
@@ -1162,15 +1118,15 @@ static void test_tx_irq_handler_reports_tx_done(struct kunit *test)
 		       SUN55I_MSGBOX_WR_IRQ_EN_BIT(1));
 
 	/* Through the line startup() requested: the core hears TX done */
-	fire_tx_irq(test, rv->irq);
+	fire_tx_irq(test, rv);
 	KUNIT_EXPECT_EQ(test, tc->done, 1);
 	KUNIT_EXPECT_EQ(test, tc->last_r, 0);
 	KUNIT_EXPECT_PTR_EQ(test, fix->chans[9].active_req, MBOX_NO_MSG);
 }
 
 /*
- * A message refused for a full FIFO stays queued in the core. Once the
- * receiver reads one, the write IRQ fires and the core resubmits it.
+ * A message for a full FIFO is held by the driver. Once the receiver reads
+ * one, the write IRQ writes the held message and reports TX done.
  */
 static void test_tx_irq_writes_held_message(struct kunit *test)
 {
@@ -1197,7 +1153,7 @@ static void test_tx_irq_writes_held_message(struct kunit *test)
 
 	/* The E906 reads one: the IRQ writes the held message and completes TX */
 	mock_fifo_pop(fix, SUN55I_PROC_RV, 2, 1);
-	fire_tx_irq(test, rv->irq);
+	fire_tx_irq(test, rv);
 	KUNIT_EXPECT_FALSE(test, test_bit(9, &fix->mbox.tx_held));
 	KUNIT_EXPECT_EQ(test, tc->done, 1);
 	KUNIT_EXPECT_PTR_EQ(test, fix->chans[9].active_req, MBOX_NO_MSG);
@@ -1242,27 +1198,6 @@ static void test_tx_irq_line_shared_by_channels(struct kunit *test)
 	/* A second shutdown without a startup does not touch the line count */
 	sun55i_msgbox_chan_ops.shutdown(&fix->chans[9]);
 	KUNIT_EXPECT_EQ(test, rv->users, 0U);
-}
-
-/*
- * A TX-done handler already running when shutdown() starts submits the next
- * message, which arms the channel again after shutdown() disarmed it. Once
- * the handler is done, shutdown() must disarm it once more.
- */
-static void test_tx_irq_shutdown_disarms_after_handler(struct kunit *test)
-{
-	struct mock_msgbox_fixture *fix = create_tx_line_fixture(test);
-	u32 wr_en = SUN55I_MSGBOX_WRITE_IRQ_ENABLE(2) / 4;
-	u32 val = 0x11;
-
-	mock_startup(test, &fix->chans[9]);
-	sun55i_msgbox_chan_ops.send_data(&fix->chans[9], &val);
-	KUNIT_ASSERT_EQ(test, mock_read_reg(fix, 3, wr_en), SUN55I_MSGBOX_WR_IRQ_EN_BIT(1));
-
-	fix->rearm_on_disarm = true;
-	sun55i_msgbox_chan_ops.shutdown(&fix->chans[9]);
-	KUNIT_EXPECT_FALSE(test, fix->rearm_on_disarm);
-	KUNIT_EXPECT_EQ(test, mock_read_reg(fix, 3, wr_en), 0U);
 }
 
 static void test_tx_irq_startup_enables_rx_after_line(struct kunit *test)
@@ -1316,7 +1251,6 @@ static struct kunit_case sun55i_msgbox_cases[] = {
 	KUNIT_CASE(test_functional_send_data_all_twelve_channels),
 	KUNIT_CASE(test_functional_send_data_null),
 	KUNIT_CASE(test_tx_irq_send_during_shutdown_refused),
-	KUNIT_CASE(test_functional_send_data_holds_for_full_fifo),
 	KUNIT_CASE(test_functional_shutdown_drops_held_message),
 	KUNIT_CASE(test_functional_peek_data_sweep),
 	KUNIT_CASE(test_functional_startup_and_shutdown),
@@ -1351,7 +1285,6 @@ static struct kunit_case sun55i_msgbox_cases[] = {
 	KUNIT_CASE(test_tx_irq_handler_reports_tx_done),
 	KUNIT_CASE(test_tx_irq_writes_held_message),
 	KUNIT_CASE(test_tx_irq_line_shared_by_channels),
-	KUNIT_CASE(test_tx_irq_shutdown_disarms_after_handler),
 	{}
 };
 

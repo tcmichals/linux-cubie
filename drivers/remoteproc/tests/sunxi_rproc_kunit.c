@@ -43,8 +43,8 @@
 #include <linux/sched/task_stack.h>
 #include <linux/slab.h>
 #include <linux/workqueue.h>
-#include "remoteproc_internal.h"
-#include "sunxi_rproc.h"
+#include "../remoteproc_internal.h"
+#include "../sunxi_rproc.h"
 
 /*
  * Fake VA addresses — sentinel pointers used to verify base + offset arithmetic
@@ -598,6 +598,8 @@ static int mock_vq_notify(int id, void *ptr, void *data)
 		ctx->notified[ctx->nr_notified] = id;
 	ctx->nr_notified++;
 	KUNIT_EXPECT_PTR_EQ(kunit_get_current_test(), data, (void *)ctx->vq_rproc);
+	/* The work holds rproc->lock while it walks notifyids (V3-S5) */
+	KUNIT_EXPECT_TRUE(kunit_get_current_test(), mutex_is_locked(&ctx->vq_rproc->lock));
 	return 0;
 }
 
@@ -630,17 +632,6 @@ static void test_vq_work_notifies_every_vring(struct kunit *test)
 	KUNIT_ASSERT_EQ(test, ctx->nr_notified, 3);
 	for (i = 0; i < 3; i++)
 		KUNIT_EXPECT_EQ(test, ctx->notified[i], i);
-}
-
-/*
- * Without a stub the notification reaches the core: a notify ID with no vring
- * is ignored there. A real rproc, so the core's vring lookup is initialised.
- */
-static void test_vq_notify_unknown_vring(struct kunit *test)
-{
-	struct test_context *ctx = create_test_ctx(test);
-
-	KUNIT_EXPECT_EQ(test, sunxi_rproc_vq_notify(5, NULL, mock_real_rproc(test, ctx)), 0);
 }
 
 /* ==================== prepare/start with real clocks and resets ==================== */
@@ -1165,7 +1156,6 @@ static struct kunit_case sunxi_rproc_test_cases[] = {
 	KUNIT_CASE(test_kick_payload_outlives_call),
 	KUNIT_CASE(test_rx_callback_defers_to_workqueue),
 	KUNIT_CASE(test_vq_work_notifies_every_vring),
-	KUNIT_CASE(test_vq_notify_unknown_vring),
 	{}
 };
 

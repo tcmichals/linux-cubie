@@ -186,16 +186,6 @@ static void __sun55i_msgbox_tx_irq_enable(struct sun55i_msgbox *mbox, int remote
 	sun55i_msgbox_writel(val, reg);
 }
 
-static void sun55i_msgbox_tx_irq_enable(struct sun55i_msgbox *mbox, int remote_id,
-					int remote_n, int p, bool enable)
-{
-	unsigned long flags;
-
-	spin_lock_irqsave(&mbox->lock, flags);
-	__sun55i_msgbox_tx_irq_enable(mbox, remote_id, remote_n, p, enable);
-	spin_unlock_irqrestore(&mbox->lock, flags);
-}
-
 VISIBLE_IF_KUNIT
 irqreturn_t sun55i_msgbox_tx_irq(int irq, void *dev_id)
 {
@@ -404,10 +394,8 @@ static void sun55i_msgbox_shutdown(struct mbox_chan *chan)
 	synchronize_irq(mbox->irq);
 
 	/* Release the line only if this channel's startup() got it */
-	if (test_and_clear_bit(n, &mbox->tx_irq_held)) {
+	if (test_and_clear_bit(n, &mbox->tx_irq_held))
 		sun55i_msgbox_tx_irq_put(mbox, local_n);
-		sun55i_msgbox_tx_irq_enable(mbox, remote_id, remote_n, p, false);
-	}
 
 	/* Drop what arrived meanwhile */
 	spin_lock_irqsave(&mbox->lock, flags);

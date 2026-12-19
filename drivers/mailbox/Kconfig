@@ -354,7 +354,11 @@ config SUN55I_MSGBOX_KUNIT_TEST
 	  handlers against mock register banks that model the 8-deep FIFOs and
 	  the read and write status registers, and request, share and free the
 	  TX-done line on a dummy interrupt.
-	  Say Y here to run these tests during boot or via kunit.py.
+
+	  For more information on KUnit and unit tests in general, please refer
+	  to the KUnit documentation in Documentation/dev-tools/kunit/.
+
+	  If unsure, say N.
 
 config SPRD_MBOX
 	tristate "Spreadtrum Mailbox"

@@ -13,13 +13,12 @@ description:
   The message box on the Allwinner A523, A527 and T527 (sun55i) SoCs links
   four processors - the Cortex-A55 cluster, the HiFi4 DSP, the CPUS power
   management core and the XuanTie E906 RISC-V core. Each processor has its
-  own register bank holding 8-entry receive FIFOs for messages from the
-  other three, and a sender writes into the receiver's bank. The host side
-  therefore uses all four banks and exposes 12 channels, 4 per remote
-  processor. Each bank has its own bus clock and reset, and an unclocked
-  bank drops writes, so the host needs all four. A bank's read interrupt
-  goes to the processor that owns it; its write interrupt, raised while the
-  FIFO has room, goes to the sender on a separate line.
+  own register bank holding 8-entry receive FIFOs, four for each of the
+  other three processors, and a sender writes into the receiver's bank.
+  Each bank has its own bus clock and reset, and writes to a bank whose
+  clock is off are lost. A bank's read interrupt goes to the processor that
+  owns it; its write interrupt, raised while the FIFO has room, goes to the
+  sender on a separate line.
 
 properties:
   compatible:

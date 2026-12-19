@@ -114,6 +114,9 @@ required:
   - power-domains
   - power-domain-names
 
+dependencies:
+  memory-region-names: [ memory-region ]
+
 additionalProperties: false
 
 examples:
