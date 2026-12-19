@@ -1814,6 +1814,15 @@ irqreturn_t etnaviv_gpu_irq_handler(int irq, void *data)
 
 		if (intr & VIVS_HI_INTR_ACKNOWLEDGE_AXI_BUS_ERROR) {
 			dev_err(gpu->dev, "AXI bus error\n");
+			/*
+			 * On the NPU a bus error means a job read or wrote
+			 * wrong data; fail it like an MMU fault rather than
+			 * signal its fence as done.
+			 */
+			if (etnaviv_npu_needs_idle_wait(gpu)) {
+				gpu->state = ETNA_GPU_STATE_FAULT;
+				drm_sched_fault(&gpu->sched);
+			}
 			intr &= ~VIVS_HI_INTR_ACKNOWLEDGE_AXI_BUS_ERROR;
 		}
 
