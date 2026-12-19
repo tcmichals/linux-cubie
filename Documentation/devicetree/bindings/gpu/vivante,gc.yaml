@@ -45,7 +45,18 @@ properties:
 
   resets:
     minItems: 1
-    maxItems: 3
+    maxItems: 4
+
+  allwinner,sram:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    items:
+      - items:
+          - description: phandle to the SRAM section the core uses
+          - description: value that hands the section to the core
+    description:
+      On-chip SRAM shared between the CPU and the core, such as the
+      Allwinner A733 VIP SRAM, which the core can use only while the
+      system controller maps it to the core.
 
   power-domains:
     maxItems: 1
