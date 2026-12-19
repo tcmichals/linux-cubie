@@ -841,9 +841,8 @@
 		};
 
 		gmac0: ethernet@4500000 {
-			compatible = "allwinner,sun60i-a733-gmac210", "allwinner,sunxi-gmac-210", "snps,dwmac-5.20";
+			compatible = "allwinner,sun60i-a733-gmac210", "snps,dwmac-5.20";
 			reg = <0x04500000 0x8000>, <0x04508000 0x1000>;
-			reg-names = "mac", "syscfg";
 			interrupts = <GIC_SPI 172 IRQ_TYPE_LEVEL_HIGH>,
 				     <GIC_SPI 178 IRQ_TYPE_LEVEL_HIGH>,
 				     <GIC_SPI 173 IRQ_TYPE_LEVEL_HIGH>,

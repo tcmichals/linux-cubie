@@ -204,10 +204,11 @@
 &gmac0 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&gmac0_pins>;
-	phy-mode = "rgmii";
+	phy-mode = "rgmii-id";
 	phy-handle = <&ext_rgmii_phy>;
 	phy-supply = <&reg_phy3v3>;
-	tx-internal-delay-ps = <1200>;
+	/* 1200 ps (vendor) fails under load on the A7A; 900 ps works (J. Brunet). */
+	tx-internal-delay-ps = <900>;
 	rx-internal-delay-ps = <1000>;
 	status = "okay";
 };
@@ -217,6 +218,9 @@
 		compatible = "ethernet-phy-id7b74.4412", "ethernet-phy-ieee802.3-c22";
 		reg = <1>;
 		phy-supply = <&reg_phy3v3>;
+		/* EEE/LPI drops the link with this PHY; the vendor driver disables it. */
+		eee-broken-100tx;
+		eee-broken-1000t;
 		reset-gpios = <&pio 7 16 GPIO_ACTIVE_LOW>; /* PH16 (GMAC0_RSTn via R185) */
 		reset-assert-us = <10000>;
 		reset-deassert-us = <150000>;
