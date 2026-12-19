@@ -47,7 +47,7 @@ static const struct platform_device_id gpu_ids[] = {
  * Driver functions:
  */
 
-#if IS_ENABLED(CONFIG_KUNIT)
+#if IS_ENABLED(CONFIG_DRM_ETNAVIV_KUNIT_TEST)
 void gpu_write(struct etnaviv_gpu *gpu, u32 reg, u32 data)
 {
 	KUNIT_STATIC_STUB_REDIRECT(gpu_write, gpu, reg, data);

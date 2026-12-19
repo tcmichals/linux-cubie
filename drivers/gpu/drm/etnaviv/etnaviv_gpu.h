@@ -191,17 +191,23 @@ static inline u32 gpu_fix_power_address(struct etnaviv_gpu *gpu, u32 reg)
 }
 
 #if IS_ENABLED(CONFIG_KUNIT)
-void gpu_write(struct etnaviv_gpu *gpu, u32 reg, u32 data);
-u32 gpu_read(struct etnaviv_gpu *gpu, u32 reg);
-void gpu_write_power(struct etnaviv_gpu *gpu, u32 reg, u32 data);
-u32 gpu_read_power(struct etnaviv_gpu *gpu, u32 reg);
-
 int etnaviv_hw_reset(struct etnaviv_gpu *gpu);
 void etnaviv_gpu_enable_mlcg(struct etnaviv_gpu *gpu);
 bool etnaviv_npu_needs_idle_wait(struct etnaviv_gpu *gpu);
 void etnaviv_npu_wait_idle(struct etnaviv_gpu *gpu);
 irqreturn_t etnaviv_gpu_irq_handler(int irq, void *data);
 irqreturn_t etnaviv_gpu_irq_thread(int irq, void *data);
+#endif
+
+/*
+ * The register accessors are out of line only when the NPU KUnit test is
+ * built, so that it can redirect them; otherwise they stay inline MMIO.
+ */
+#if IS_ENABLED(CONFIG_DRM_ETNAVIV_KUNIT_TEST)
+void gpu_write(struct etnaviv_gpu *gpu, u32 reg, u32 data);
+u32 gpu_read(struct etnaviv_gpu *gpu, u32 reg);
+void gpu_write_power(struct etnaviv_gpu *gpu, u32 reg, u32 data);
+u32 gpu_read_power(struct etnaviv_gpu *gpu, u32 reg);
 #else
 static inline void gpu_write(struct etnaviv_gpu *gpu, u32 reg, u32 data)
 {
