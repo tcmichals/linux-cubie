@@ -259,7 +259,7 @@ void etnaviv_iommuv2_restore_sec(struct etnaviv_gpu *gpu,
 		  VIVS_MMUv2_SAFE_ADDRESS_CONFIG_SEC_SAFE_ADDR_HIGH(
 		  upper_32_bits(context->global->bad_page_dma)));
 
-	if (gpu->identity.model == 0x9000 && gpu->identity.revision >= 0x9100) {
+	if (etnaviv_is_vip_pdmode(gpu)) {
 		u32 pd_entry = (u32)(((v2_context->mtlb_dma >> 12) << 4) |
 				     VIVS_MMUv2_CONFIGURATION_MODE_MODE1_K);
 

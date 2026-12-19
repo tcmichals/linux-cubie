@@ -511,8 +511,7 @@ int etnaviv_iommu_global_init(struct etnaviv_gpu *gpu)
 		if (!global->v2.pta_cpu)
 			goto free_bad_page;
 
-		if (gpu->identity.model == 0x9000 &&
-		    gpu->identity.revision >= 0x9100)
+		if (etnaviv_is_vip_pdmode(gpu))
 			global->v2.is_pdmode = true;
 	}
 

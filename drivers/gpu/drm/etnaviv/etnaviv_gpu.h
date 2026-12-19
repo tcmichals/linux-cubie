@@ -237,6 +237,18 @@ static inline u32 gpu_read_power(struct etnaviv_gpu *gpu, u32 reg)
 }
 #endif
 
+/*
+ * The Allwinner A733 VIP9000 (revision 0x9202) runs in PDMODE: secure MMU
+ * page directory mode, an NN init command stream, and completion events
+ * that come before the core is idle. Other VIP9000 revisions are not
+ * tested with this support.
+ */
+static inline bool etnaviv_is_vip_pdmode(const struct etnaviv_gpu *gpu)
+{
+	return gpu->identity.model == 0x9000 &&
+	       gpu->identity.revision == 0x9202;
+}
+
 int etnaviv_gpu_get_param(struct etnaviv_gpu *gpu, u32 param, u64 *value);
 
 int etnaviv_gpu_init(struct etnaviv_gpu *gpu);

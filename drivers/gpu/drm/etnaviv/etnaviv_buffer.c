@@ -105,7 +105,7 @@ u16 etnaviv_buffer_init(struct etnaviv_gpu *gpu)
 	/* initialize buffer */
 	buffer->user_size = 0;
 
-	if (gpu->identity.model == 0x9000 && gpu->identity.revision >= 0x9100) {
+	if (etnaviv_is_vip_pdmode(gpu)) {
 		u32 i, count = gpu->identity.nn_core_count ?
 			       gpu->identity.nn_core_count : 8;
 
@@ -197,8 +197,7 @@ void etnaviv_buffer_end(struct etnaviv_gpu *gpu)
 	u32 link_target, flush = 0;
 	bool has_blt = !!(gpu->identity.minor_features5 &
 			  chipMinorFeatures5_BLT_ENGINE);
-	bool is_vip_pdmode = gpu->identity.model == 0x9000 &&
-			     gpu->identity.revision >= 0x9100;
+	bool is_vip_pdmode = etnaviv_is_vip_pdmode(gpu);
 
 	lockdep_assert_held(&gpu->lock);
 
@@ -309,8 +308,7 @@ void etnaviv_buffer_queue(struct etnaviv_gpu *gpu, u32 exec_state,
 	unsigned int waitlink_offset = buffer->user_size - 16;
 	u32 return_target, return_dwords;
 	u32 link_target, link_dwords;
-	bool is_vip_pdmode = gpu->identity.model == 0x9000 &&
-			     gpu->identity.revision >= 0x9100;
+	bool is_vip_pdmode = etnaviv_is_vip_pdmode(gpu);
 	bool switch_context = !is_vip_pdmode && (gpu->exec_state != exec_state);
 	bool switch_mmu_context = gpu->mmu_context != mmu_context;
 	unsigned int new_flush_seq = READ_ONCE(mmu_context->flush_seq);

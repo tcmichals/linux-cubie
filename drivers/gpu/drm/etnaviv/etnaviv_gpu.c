@@ -683,7 +683,7 @@ void etnaviv_gpu_enable_mlcg(struct etnaviv_gpu *gpu)
 {
 	u32 pmc, ppc;
 
-	if (gpu->identity.model == 0x9000 && gpu->identity.revision >= 0x9100) {
+	if (etnaviv_is_vip_pdmode(gpu)) {
 		gpu_write_power(gpu, VIVS_PM_POWER_CONTROLS, 0x00140021);
 		gpu_write_power(gpu, VIVS_PM_MODULE_CONTROLS, 0x00000000);
 		return;
@@ -751,7 +751,7 @@ void etnaviv_gpu_start_fe(struct etnaviv_gpu *gpu, u32 address, u16 prefetch)
 	gpu_write(gpu, VIVS_FE_COMMAND_ADDRESS, address);
 
 	if (gpu->sec_mode == ETNA_SEC_KERNEL &&
-	    gpu->identity.model == 0x9000 && gpu->identity.revision >= 0x9100) {
+	    etnaviv_is_vip_pdmode(gpu)) {
 		gpu_write(gpu, VIVS_MMUv2_SEC_COMMAND_CONTROL,
 			  VIVS_MMUv2_SEC_COMMAND_CONTROL_ENABLE |
 			  VIVS_MMUv2_SEC_COMMAND_CONTROL_PREFETCH(prefetch));
@@ -811,7 +811,7 @@ static void etnaviv_gpu_setup_pulse_eater(struct etnaviv_gpu *gpu)
 		pulse_eater |= BIT(17);
 	}
 
-	if (gpu->identity.model == 0x9000 && gpu->identity.revision >= 0x9100) {
+	if (etnaviv_is_vip_pdmode(gpu)) {
 		pulse_eater = gpu_read_power(gpu, VIVS_PM_PULSE_EATER);
 		pulse_eater &= ~BIT(16);
 		pulse_eater |= BIT(17);
@@ -853,7 +853,7 @@ static void etnaviv_gpu_hw_init(struct etnaviv_gpu *gpu)
 	 * Update GPU AXI cache atttribute to "cacheable, no allocate".
 	 * This is necessary to prevent the iMX6 SoC locking up.
 	 */
-	if (!(gpu->identity.model == 0x9000 && gpu->identity.revision >= 0x9100))
+	if (!(etnaviv_is_vip_pdmode(gpu)))
 		gpu_write(gpu, VIVS_HI_AXI_CONFIG,
 			  VIVS_HI_AXI_CONFIG_AWCACHE(2) |
 			  VIVS_HI_AXI_CONFIG_ARCACHE(2));
@@ -1526,7 +1526,7 @@ struct dma_fence *etnaviv_gpu_submit(struct etnaviv_gem_submit *submit)
 	}
 
 	if (gpu->state == ETNA_GPU_STATE_RUNNING &&
-	    gpu->identity.model == 0x9000 && gpu->identity.revision >= 0x9100 &&
+	    etnaviv_is_vip_pdmode(gpu) &&
 	    gpu->mmu_context != submit->mmu_context) {
 		u32 prev = gpu_fence->seqno - 1, done;
 
@@ -1604,8 +1604,7 @@ static void sync_point_worker(struct work_struct *work)
 VISIBLE_IF_KUNIT
 bool etnaviv_npu_needs_idle_wait(struct etnaviv_gpu *gpu)
 {
-	return gpu->identity.model == 0x9000 &&
-	       gpu->identity.revision >= 0x9100;
+	return etnaviv_is_vip_pdmode(gpu);
 }
 EXPORT_SYMBOL_IF_KUNIT(etnaviv_npu_needs_idle_wait);
 
@@ -1707,7 +1706,7 @@ static void dump_mmu_fault(struct etnaviv_gpu *gpu)
 }
 
 /*
- * On the Allwinner A733 NPU (VIP9000, model 0x9000, revision >= 0x9100) the
+ * On the Allwinner A733 NPU (VIP9000, model 0x9000, revision 0x9202) the
  * completion event can be raised while the NN cores are still writing their
  * output: a buffer read right after the fence signals changes again a few
  * milliseconds later. Wait for every module except the front end (which keeps
@@ -1979,7 +1978,7 @@ static int etnaviv_gpu_hw_resume(struct etnaviv_gpu *gpu)
 	 * as the context switch in etnaviv_gpu_submit() does, so that it
 	 * resumes in its power-on state.
 	 */
-	if (gpu->identity.model == 0x9000 && gpu->identity.revision >= 0x9100) {
+	if (etnaviv_is_vip_pdmode(gpu)) {
 		ret = etnaviv_hw_reset(gpu);
 		if (ret) {
 			mutex_unlock(&gpu->lock);
