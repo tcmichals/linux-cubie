@@ -1058,6 +1058,19 @@ int etnaviv_gpu_debugfs(struct etnaviv_gpu *gpu, struct seq_file *m)
 	verify_dma(gpu, &debug);
 
 	seq_puts(m, "\tidentity\n");
+	if (gpu->mmu_context && gpu->mmu_context->global->v2.is_pdmode) {
+		/*
+		 * In PDMODE unmapped addresses point at the bad page without
+		 * an MMU fault, so a stray NPU write only shows up as a
+		 * changed bad page.
+		 */
+		const u32 *bad = gpu->mmu_context->global->bad_page_cpu;
+		unsigned int i, changed = 0;
+
+		for (i = 0; i < SZ_4K / sizeof(u32); i++)
+			changed += READ_ONCE(bad[i]) != 0xdead55aa;
+		seq_printf(m, "\t npu bad page words changed: %u\n", changed);
+	}
 	if (gpu->npu_idle_waits || gpu->npu_idle_timeouts)
 		seq_printf(m, "\t npu idle waits: %u, timeouts: %u, max %u us, total %llu us\n",
 			   gpu->npu_idle_waits, gpu->npu_idle_timeouts,
