@@ -1515,9 +1515,22 @@ struct dma_fence *etnaviv_gpu_submit(struct etnaviv_gem_submit *submit)
 	if (gpu->state == ETNA_GPU_STATE_RUNNING &&
 	    gpu->identity.model == 0x9000 && gpu->identity.revision >= 0x9100 &&
 	    gpu->mmu_context != submit->mmu_context) {
+		u32 prev = gpu_fence->seqno - 1, done;
+
+		/*
+		 * The NPU is reset to switch MMU contexts. Let the jobs of
+		 * the old context finish first: the interrupt thread, which
+		 * does not take gpu->lock, signals them.
+		 */
+		if (read_poll_timeout(READ_ONCE, done, !fence_after(prev, done),
+				      100, 500 * USEC_PER_MSEC, false,
+				      gpu->completed_fence))
+			dev_warn(gpu->dev,
+				 "jobs of the old context not done at context switch\n");
 		etnaviv_buffer_end(gpu);
-		etnaviv_gpu_wait_idle(gpu, 10);
-		etnaviv_hw_reset(gpu);
+		etnaviv_gpu_wait_idle(gpu, 100);
+		if (etnaviv_hw_reset(gpu))
+			dev_err(gpu->dev, "reset at context switch failed\n");
 		gpu->state = ETNA_GPU_STATE_RESET;
 		etnaviv_gpu_hw_init(gpu);
 		gpu->exec_state = -1;
