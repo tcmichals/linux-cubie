@@ -325,10 +325,6 @@ static const struct sunxi_sramc_variant sun55i_a523_sramc_variant = {
 	.num_emac_clocks = 2,
 };
 
-static const struct sunxi_sramc_variant sun60i_a733_sramc_variant = {
-	.num_emac_clocks = 2,
-};
-
 #define SUNXI_SRAM_THS_OFFSET_REG	0x0
 #define SUNXI_SRAM_EMAC_CLOCK_REG	0x30
 #define SUNXI_SYS_LDO_CTRL_REG		0x150
@@ -457,10 +453,6 @@ static const struct of_device_id sunxi_sram_dt_match[] = {
 	{
 		.compatible = "allwinner,sun55i-a523-system-control",
 		.data = &sun55i_a523_sramc_variant,
-	},
-	{
-		.compatible = "allwinner,sun60i-a733-system-control",
-		.data = &sun60i_a733_sramc_variant,
 	},
 	{ },
 };
