@@ -645,3 +645,4 @@ kunit_test_suite(etnaviv_sunxi_test_suite);
 MODULE_AUTHOR("Tim Michals <tcmichals@gmail.com>");
 MODULE_DESCRIPTION("KUnit tests for Sunxi NPU support in etnaviv");
 MODULE_LICENSE("GPL");
+MODULE_IMPORT_NS("EXPORTED_FOR_KUNIT_TESTING");
