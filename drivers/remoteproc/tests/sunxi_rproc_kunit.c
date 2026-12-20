@@ -31,8 +31,8 @@
 #include <linux/clk-provider.h>
 #include <linux/elf.h>
 #include <linux/firmware.h>
-#include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/irqflags.h>
 #include <linux/mailbox_controller.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
@@ -163,6 +163,8 @@ static struct rproc *mock_real_rproc(struct kunit *test, struct test_context *ct
 			    NULL, sizeof(struct sunxi_rproc));
 	KUNIT_ASSERT_NOT_NULL(test, rproc);
 	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test, mock_rproc_free, rproc), 0);
+	/* Runs first: what parse_fw() registered, if a test aborts */
+	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test, mock_rproc_cleanup, rproc), 0);
 	return rproc;
 }
 
@@ -609,7 +611,7 @@ static int mock_vq_notify(int id, void *ptr, void *data)
 		ctx->notified[ctx->nr_notified] = id;
 	ctx->nr_notified++;
 	KUNIT_EXPECT_PTR_EQ(kunit_get_current_test(), data, (void *)ctx->vq_rproc);
-	/* The work holds rproc->lock while it walks notifyids (V3-S5) */
+	/* The work holds rproc->lock while it walks notifyids */
 	KUNIT_EXPECT_TRUE(kunit_get_current_test(), mutex_is_locked(&ctx->vq_rproc->lock));
 	return 0;
 }
@@ -660,7 +662,11 @@ struct mock_providers {
 	struct reset_controller_dev rcdev;
 	bool asserted[NR_RST];
 	unsigned long fail_rst;		/* BIT(id): assert and deassert fail */
-	char log[32];			/* "A1D0..." in call order */
+	/*
+	 * Calls in order: Assert, Deassert, Clock on, Unprepare (clock off),
+	 * each with the line's or the clock's number
+	 */
+	char log[40];
 	int log_len;
 	struct mock_clk {
 		struct clk_hw hw;
@@ -714,8 +720,16 @@ static int mock_clk_prepare(struct clk_hw *hw)
 	return 0;
 }
 
+static void mock_clk_unprepare(struct clk_hw *hw)
+{
+	struct mock_clk *c = container_of(hw, struct mock_clk, hw);
+
+	mock_log(c->mp, 'U', c - c->mp->clk);
+}
+
 static const struct clk_ops mock_clk_ops = {
 	.prepare = mock_clk_prepare,
+	.unprepare = mock_clk_unprepare,
 };
 
 static const struct software_node mock_rst_node = {
@@ -860,22 +874,29 @@ static void test_prepare_unprepare_order(struct kunit *test)
 
 	KUNIT_ASSERT_EQ(test, sunxi_rproc_unprepare(&ctx->rproc), 0);
 	expect_powered_off(test, ctx, mp, true);
+
+	/*
+	 * After prepare(), start() and stop(), unprepare() undoes prepare() in
+	 * reverse: the clocks, then the resets.
+	 */
+	KUNIT_EXPECT_STREQ(test, mp->log, "A1D0D2D3C0C1C2D1A1U2U1U0A3A2A0");
 }
 
 struct prepare_fail_case {
 	const char *step;
 	int rst;	/* reset line that fails, or -1 */
 	int clk;	/* clock that fails, or -1 */
+	const char *log;	/* what prepare() did and undid, see mock_log() */
 };
 
 static const struct prepare_fail_case prepare_fail_cases[] = {
-	{ "assert core",	RST_CORE,	-1 },
-	{ "deassert cfg",	RST_CFG,	-1 },
-	{ "deassert sram",	RST_SRAM,	-1 },
-	{ "deassert debug",	RST_DEBUG,	-1 },
-	{ "bus clock",		-1,		CLK_BUS },
-	{ "sram clock",		-1,		CLK_SRAM },
-	{ "core clock",		-1,		CLK_CORE },
+	{ "assert core",	RST_CORE,	-1,	"" },
+	{ "deassert cfg",	RST_CFG,	-1,	"A1" },
+	{ "deassert sram",	RST_SRAM,	-1,	"A1D0A0" },
+	{ "deassert debug",	RST_DEBUG,	-1,	"A1D0D2A2A0" },
+	{ "bus clock",		-1,		CLK_BUS,	"A1D0D2D3A3A2A0" },
+	{ "sram clock",		-1,		CLK_SRAM,	"A1D0D2D3C0U0A3A2A0" },
+	{ "core clock",		-1,		CLK_CORE,	"A1D0D2D3C0C1U1U0A3A2A0" },
 };
 
 static void prepare_fail_desc(const struct prepare_fail_case *c, char *desc)
@@ -901,6 +922,7 @@ static void test_prepare_unwinds_failure(struct kunit *test)
 
 	KUNIT_EXPECT_EQ(test, sunxi_rproc_prepare(&ctx->rproc), -EIO);
 	expect_powered_off(test, ctx, mp, true);
+	KUNIT_EXPECT_STREQ(test, mp->log, c->log);
 	KUNIT_EXPECT_EQ(test, ctx->mock_remap_reg, REMAP_DSP_BIT);
 }
 
@@ -938,7 +960,9 @@ static void mock_remove_pd_dev(void *data)
 	struct device *dev = data;
 
 	pm_runtime_disable(dev);
+	device_lock(dev);
 	dev_pm_domain_set(dev, NULL);
+	device_unlock(dev);
 	device_unregister(dev);
 }
 
@@ -957,7 +981,9 @@ static struct device *mock_failing_pd_device(struct kunit *test)
 		put_device(dev);
 		KUNIT_FAIL_AND_ABORT(test, "cannot add the device");
 	}
+	device_lock(dev);
 	dev_pm_domain_set(dev, &mock_failing_pm_domain);
+	device_unlock(dev);
 	pm_runtime_enable(dev);
 	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test, mock_remove_pd_dev, dev), 0);
 	return dev;
