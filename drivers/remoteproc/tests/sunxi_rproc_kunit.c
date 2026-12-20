@@ -16,6 +16,7 @@
  *    full mailbox queue
  *  - mailbox rx callback deferring to the workqueue, and the work notifying
  *    every vring in rproc->notifyids
+ *  - suspend(): refused unless the core is stopped
  *
  * Register and SRAM access is redirected (KUnit static stubs) to buffers in
  * the test context, so the tests run on any architecture, UML included.
@@ -529,8 +530,18 @@ static void test_kick_payload_outlives_call(struct kunit *test)
 	KUNIT_EXPECT_FALSE(test, object_is_on_stack(ctx->kick_data[0]));
 	KUNIT_EXPECT_FALSE(test, object_is_on_stack(ctx->kick_data[1]));
 
+	/* Vrings of further virtio devices are kicked with their own number */
+	for (i = 2; i < SUNXI_RPROC_MAX_VRINGS; i++) {
+		ctx->kick_count = 0;
+		sunxi_rproc_kick(&ctx->rproc, i);
+		KUNIT_ASSERT_EQ(test, ctx->kick_count, 1);
+		KUNIT_EXPECT_EQ(test, *(u32 *)ctx->kick_data[0], (u32)i);
+		mbox_client_txdone(chan, 0);
+	}
+	ctx->kick_count = 2;
+
 	/* A vring without a payload is refused, not sent as another vring */
-	sunxi_rproc_kick(&ctx->rproc, 2);
+	sunxi_rproc_kick(&ctx->rproc, SUNXI_RPROC_MAX_VRINGS);
 	sunxi_rproc_kick(&ctx->rproc, -1);
 	KUNIT_EXPECT_EQ(test, ctx->kick_count, 2);
 
@@ -1127,6 +1138,24 @@ static void test_parse_fw_registers_memory(struct kunit *test)
 	}
 }
 
+static void test_suspend_refused_unless_offline(struct kunit *test)
+{
+	struct test_context *ctx = create_test_ctx(test);
+	struct device *dev = ctx->priv.dev;
+
+	dev_set_drvdata(dev, &ctx->priv);
+
+	ctx->rproc.state = RPROC_RUNNING;
+	KUNIT_EXPECT_EQ(test, sunxi_rproc_suspend(dev), -EBUSY);
+
+	/* Recovery from a crash is pending: the core is still powered */
+	ctx->rproc.state = RPROC_CRASHED;
+	KUNIT_EXPECT_EQ(test, sunxi_rproc_suspend(dev), -EBUSY);
+
+	ctx->rproc.state = RPROC_OFFLINE;
+	KUNIT_EXPECT_EQ(test, sunxi_rproc_suspend(dev), 0);
+}
+
 static struct kunit_case sunxi_rproc_test_cases[] = {
 	/* da_to_va: SRAM windows */
 	KUNIT_CASE(test_da_to_va_zero_length_returns_null),
@@ -1156,6 +1185,7 @@ static struct kunit_case sunxi_rproc_test_cases[] = {
 	KUNIT_CASE(test_kick_payload_outlives_call),
 	KUNIT_CASE(test_rx_callback_defers_to_workqueue),
 	KUNIT_CASE(test_vq_work_notifies_every_vring),
+	KUNIT_CASE(test_suspend_refused_unless_offline),
 	{}
 };
 

@@ -330,7 +330,7 @@ config STM32_RPROC
 
 config SUNXI_REMOTEPROC
 	tristate "Allwinner A523 XuanTie E906 RISC-V remoteproc support"
-	depends on (ARCH_SUNXI || COMPILE_TEST) && MAILBOX
+	depends on (ARCH_SUNXI || COMPILE_TEST) && MAILBOX && PM
 	help
 	  Say y or m here to support the Allwinner XuanTie E906 RISC-V
 	  co-processor on Allwinner A523, A527, and T527 SoCs via the
@@ -341,7 +341,7 @@ config SUNXI_REMOTEPROC
 
 config SUNXI_RPROC_KUNIT_TEST
 	tristate "KUnit tests for Allwinner sunxi remoteproc" if !KUNIT_ALL_TESTS
-	depends on SUNXI_REMOTEPROC && KUNIT && COMMON_CLK && RESET_CONTROLLER && PM
+	depends on SUNXI_REMOTEPROC && KUNIT && COMMON_CLK && RESET_CONTROLLER
 	default KUNIT_ALL_TESTS
 	help
 	  KUnit tests for the Allwinner sunxi_rproc driver: da_to_va()

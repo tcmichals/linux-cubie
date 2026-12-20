@@ -346,7 +346,7 @@ config SUN55I_MSGBOX
 
 config SUN55I_MSGBOX_KUNIT_TEST
 	tristate "KUnit tests for Allwinner sun55i msgbox" if !KUNIT_ALL_TESTS
-	depends on SUN55I_MSGBOX && KUNIT
+	depends on SUN55I_MSGBOX && KUNIT && SPARSE_IRQ
 	default KUNIT_ALL_TESTS
 	help
 	  KUnit tests for the Allwinner sun55i-msgbox driver. They run the

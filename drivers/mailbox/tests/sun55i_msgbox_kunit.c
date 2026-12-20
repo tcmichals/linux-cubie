@@ -85,6 +85,12 @@ struct mock_msgbox_fixture {
 	/* Hardware defect: reading a FIFO does not lower its message count */
 	bool fifo_stuck;
 	int fifo_reads;
+	/*
+	 * Broken rules, checked by the suite's exit(): a failed expectation
+	 * allocates, and the driver calls the mocks with its lock held.
+	 */
+	int full_fifo_writes;
+	int stray_accesses;
 	/* Every bit ever written to the host bank's READ_IRQ_ENABLE, per port */
 	u32 rd_en_written[SUN55I_NUM_ROUTES];
 	/* Message FIFOs: bank, port n, channel p */
@@ -121,7 +127,7 @@ static u32 *mock_decode(void __iomem *addr, int *bank, u32 *n, u32 *reg)
 	}
 	/* A real interrupt taken while this test runs: not ours to fail */
 	if (in_task())
-		KUNIT_FAIL(kunit_get_current_test(), "register access outside the mock banks");
+		fix->stray_accesses++;
 	return NULL;
 }
 
@@ -274,10 +280,10 @@ static void mock_writel(u32 val, void __iomem *addr)
 		u32 *count = mock_fifo_count(r);
 
 		p = (reg - SUN55I_MSGBOX_MSG_FIFO(0, 0)) / 4;
-		KUNIT_EXPECT_LT_MSG(kunit_get_current_test(), *count & SUN55I_MSGBOX_MSG_NUM_MASK,
-				    (u32)SUN55I_FIFO_MAX, "write to a full FIFO");
 		if ((*count & SUN55I_MSGBOX_MSG_NUM_MASK) < SUN55I_FIFO_MAX)
 			mock_fifo_push(fix, bank, n, p, val);
+		else
+			fix->full_fifo_writes++;
 	}
 	*r = val;
 }
@@ -366,13 +372,11 @@ static void test_functional_send_data_all_twelve_channels(struct kunit *test)
 static void test_functional_send_data_null(struct kunit *test)
 {
 	struct mock_msgbox_fixture *fix = create_mock_fixture(test);
-	u32 reg_idx;
 
 	/* NULL data pointer writes 0 to FIFO without dereferencing */
-	sun55i_msgbox_chan_ops.send_data(&fix->chans[8], NULL);
-
-	reg_idx = SUN55I_MSGBOX_MSG_FIFO(2, 0) / 4;
-	KUNIT_EXPECT_EQ(test, mock_read_reg(fix, 3, reg_idx), 0U);
+	KUNIT_EXPECT_EQ(test, sun55i_msgbox_chan_ops.send_data(&fix->chans[8], NULL), 0);
+	KUNIT_ASSERT_EQ(test, fix->fifo[SUN55I_PROC_RV][2][0].len, 1);
+	KUNIT_EXPECT_EQ(test, mock_fifo_pop(fix, SUN55I_PROC_RV, 2, 0), 0U);
 }
 
 /* Write IRQ mode: fixture channels wired to the mailbox core's txdone path */
@@ -975,6 +979,10 @@ static void test_held_message_follows_earlier_ones(struct kunit *test)
 	KUNIT_EXPECT_TRUE(test, test_bit(9, &fix->mbox.tx_held));
 	KUNIT_EXPECT_EQ(test, sun55i_msgbox_tx_irq(0, rv), IRQ_HANDLED);
 	KUNIT_EXPECT_FALSE(test, test_bit(9, &fix->mbox.tx_held));
+	/* The FIFO is full again, so the handler's ack took effect */
+	KUNIT_EXPECT_EQ(test, mock_read_reg(fix, SUN55I_PROC_RV,
+					    SUN55I_MSGBOX_WRITE_IRQ_STATUS(2) / 4) &
+			SUN55I_MSGBOX_WR_IRQ_PEND_BIT(1), 0U);
 
 	for (i = 1; i <= SUN55I_FIFO_MAX; i++)
 		KUNIT_EXPECT_EQ_MSG(test, mock_fifo_pop(fix, SUN55I_PROC_RV, 2, 1),
@@ -1000,6 +1008,9 @@ static void test_held_message_dropped_after_timeout(struct kunit *test)
 	for (i = 0; i < SUN55I_FIFO_MAX; i++)
 		mock_fifo_pop(fix, SUN55I_PROC_RV, 2, 1);
 	KUNIT_EXPECT_EQ(test, sun55i_msgbox_chan_ops.send_data(&fix->chans[9], &new), 0);
+
+	KUNIT_EXPECT_FALSE(test, test_bit(9, &fix->mbox.tx_held));
+	KUNIT_EXPECT_EQ(test, sun55i_msgbox_tx_irq(0, &fix->mbox.tx_irqs[2]), IRQ_HANDLED);
 
 	/* Only the new message went out; the abandoned one never follows it */
 	KUNIT_EXPECT_EQ(test, mock_fifo_pop(fix, SUN55I_PROC_RV, 2, 1), new);
@@ -1084,8 +1095,8 @@ static void mock_tx_done_cb(struct mbox_client *cl, void *msg, int r)
 }
 
 /*
- * Run the TX-done handler that startup() registered on the line. Calling it
- * directly keeps it on the test thread, where the MMIO stubs apply. Local
+ * Run the TX-done handler, after checking that startup() put an action on the
+ * line. Calling it directly keeps it on the test thread, where the MMIO stubs apply. Local
  * interrupts are off as in hard IRQ context, except on PREEMPT_RT, where the
  * handler runs in a thread and its spinlocks sleep.
  */
@@ -1207,6 +1218,9 @@ static void test_tx_irq_startup_enables_rx_after_line(struct kunit *test)
 {
 	struct mock_msgbox_fixture *fix = create_tx_line_fixture(test);
 
+	/* The wanted threshold is 0: start from another value */
+	mock_write_reg(fix, 3, SUN55I_MSGBOX_WRITE_IRQ_THRESHOLD(2, 0) / 4, ~0U);
+
 	/* With the line available, startup() enables the receive IRQ too */
 	mock_startup(test, &fix->chans[8]);
 	KUNIT_EXPECT_EQ(test, mock_read_reg(fix, 0, SUN55I_MSGBOX_READ_IRQ_ENABLE(2) / 4) &
@@ -1292,8 +1306,21 @@ static struct kunit_case sun55i_msgbox_cases[] = {
 	{}
 };
 
+static void sun55i_msgbox_test_exit(struct kunit *test)
+{
+	struct mock_msgbox_fixture *fix = test->priv;
+
+	if (!fix)
+		return;
+
+	KUNIT_EXPECT_EQ_MSG(test, fix->full_fifo_writes, 0, "write to a full FIFO");
+	KUNIT_EXPECT_EQ_MSG(test, fix->stray_accesses, 0,
+			    "register access outside the mock banks");
+}
+
 static struct kunit_suite sun55i_msgbox_test_suite = {
 	.name = "sun55i_msgbox",
+	.exit = sun55i_msgbox_test_exit,
 	.test_cases = sun55i_msgbox_cases,
 };
 

@@ -46,6 +46,9 @@ struct sunxi_rproc_att {
 
 #define SUNXI_RPROC_MAX_RMEM		3
 
+/* Vrings the host can kick: two for each of up to four virtio devices */
+#define SUNXI_RPROC_MAX_VRINGS		8
+
 struct sunxi_rproc_rmem {
 	const char *name;
 	void *va;
@@ -112,6 +115,7 @@ int sunxi_rproc_unprepare(struct rproc *rproc);
 int sunxi_rproc_start(struct rproc *rproc);
 int sunxi_rproc_parse_fw(struct rproc *rproc, const struct firmware *fw);
 void sunxi_rproc_kick(struct rproc *rproc, int vqid);
+int sunxi_rproc_suspend(struct device *dev);
 void sunxi_rproc_mb_rx_callback(struct mbox_client *cl, void *data);
 void *sunxi_rproc_da_to_va(struct rproc *rproc, u64 da, size_t len, bool *is_iomem);
 #endif

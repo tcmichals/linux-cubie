@@ -25,6 +25,7 @@
 #include <linux/of.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
@@ -368,7 +369,7 @@ static int sunxi_rproc_stop(struct rproc *rproc)
  * immutable static storage, one entry per vring, so nothing is rewritten
  * while queued.
  */
-static const u32 sunxi_rproc_kick_msg[] = { 0, 1 };
+static const u32 sunxi_rproc_kick_msg[SUNXI_RPROC_MAX_VRINGS] = { 0, 1, 2, 3, 4, 5, 6, 7 };
 
 VISIBLE_IF_KUNIT
 void sunxi_rproc_kick(struct rproc *rproc, int vqid)
@@ -787,6 +788,26 @@ static void sunxi_rproc_remove(struct platform_device *pdev)
 	sunxi_rproc_free_mbox(priv);
 }
 
+/*
+ * System sleep powers off the core and the SRAM its firmware runs from, and
+ * nothing would restart it on resume. Refuse to sleep until it is stopped.
+ */
+VISIBLE_IF_KUNIT
+int sunxi_rproc_suspend(struct device *dev)
+{
+	struct sunxi_rproc *priv = dev_get_drvdata(dev);
+
+	if (priv->rproc->state != RPROC_OFFLINE) {
+		dev_err(dev, "stop the remote processor before system sleep\n");
+		return -EBUSY;
+	}
+
+	return 0;
+}
+EXPORT_SYMBOL_IF_KUNIT(sunxi_rproc_suspend);
+
+static DEFINE_SIMPLE_DEV_PM_OPS(sunxi_rproc_pm_ops, sunxi_rproc_suspend, NULL);
+
 static const struct of_device_id sunxi_rproc_of_match[] = {
 	/* The A523, A527 and T527 are one die, so one compatible covers all three */
 	{ .compatible = "allwinner,sun55i-a523-rproc", .data = &sun55i_riscv_cfg },
@@ -800,6 +821,7 @@ static struct platform_driver sunxi_rproc_driver = {
 	.driver = {
 		.name = DRIVER_NAME,
 		.of_match_table = sunxi_rproc_of_match,
+		.pm = pm_sleep_ptr(&sunxi_rproc_pm_ops),
 	},
 };
 module_platform_driver(sunxi_rproc_driver);
