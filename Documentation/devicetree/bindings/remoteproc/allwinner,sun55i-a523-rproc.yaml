@@ -65,7 +65,8 @@ properties:
   mboxes:
     description:
       Message box channel to the RISC-V core. Each channel has a FIFO in
-      each direction, so it carries notifications both ways.
+      each direction, so it carries notifications both ways. Required only
+      when exchanging notifications with the host.
     maxItems: 1
 
   firmware-name:
@@ -79,7 +80,8 @@ properties:
       present, the first region is always the virtio vring and buffer pool,
       a shared-dma-pool, in DRAM or in one of the E906 SRAMs. A region for
       firmware code and data in DRAM, and then a trace buffer, may follow
-      in that order.
+      in that order. Firmware with a DRAM region or a trace buffer but no
+      virtio pool is not supported.
     minItems: 1
     items:
       - description: Virtio vring and buffer pool, a shared-dma-pool

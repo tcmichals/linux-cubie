@@ -97,7 +97,8 @@ static int sunxi_rproc_sys_to_da(const struct sunxi_rproc_cfg *cfg, phys_addr_t 
 	for (i = 0; i < cfg->att_size; i++) {
 		const struct sunxi_rproc_att *att = &cfg->att[i];
 
-		if (sys >= att->sa && sys + len <= att->sa + att->size) {
+		if (sys >= att->sa && len <= att->size &&
+		    sys - att->sa <= att->size - len) {
 			*da = att->da + (sys - att->sa);
 			return 0;
 		}
@@ -125,11 +126,13 @@ static bool sunxi_rproc_att_overlaps(const struct sunxi_rproc_cfg *cfg, u64 da, 
 static void __iomem *sunxi_rproc_sram_va(struct sunxi_rproc *priv, u64 sys, size_t len)
 {
 	if (priv->sram0_va && sys >= priv->sram0_phys &&
-	    sys + len <= priv->sram0_phys + priv->sram0_size)
+	    len <= priv->sram0_size &&
+	    sys - priv->sram0_phys <= priv->sram0_size - len)
 		return priv->sram0_va + (sys - priv->sram0_phys);
 
 	if (priv->sram1_va && sys >= priv->sram1_phys &&
-	    sys + len <= priv->sram1_phys + priv->sram1_size)
+	    len <= priv->sram1_size &&
+	    sys - priv->sram1_phys <= priv->sram1_size - len)
 		return priv->sram1_va + (sys - priv->sram1_phys);
 
 	return NULL;
@@ -567,11 +570,6 @@ static int sunxi_rproc_register_mem(struct platform_device *pdev, struct sunxi_r
 	return 0;
 }
 
-static void sunxi_rproc_release_dma_pool(void *dev)
-{
-	of_reserved_mem_device_release(dev);
-}
-
 static int sunxi_rproc_parse_memory_regions(struct sunxi_rproc *priv)
 {
 	struct device *dev = priv->dev;
@@ -586,13 +584,9 @@ static int sunxi_rproc_parse_memory_regions(struct sunxi_rproc *priv)
 				     count);
 
 	/* memory-region[0] is the DMA pool for vrings and vdev buffers */
-	ret = of_reserved_mem_device_init(dev);
+	ret = devm_of_reserved_mem_device_init(dev);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to set up the DMA pool\n");
-
-	ret = devm_add_action_or_reset(dev, sunxi_rproc_release_dma_pool, dev);
-	if (ret)
-		return ret;
 
 	for (i = 0; i < count; i++) {
 		struct sunxi_rproc_rmem *rmem = &priv->rmem[i];

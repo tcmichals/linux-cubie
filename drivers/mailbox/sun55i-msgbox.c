@@ -228,7 +228,16 @@ irqreturn_t sun55i_msgbox_tx_irq(int irq, void *dev_id)
 
 	spin_unlock_irqrestore(&mbox->lock, flags);
 
-	/* Outside the lock: txdone submits the next message (send_data) */
+	/*
+	 * Outside the lock: txdone submits the next message (send_data).
+	 *
+	 * The core does not tell the driver when a blocking send times out,
+	 * so a message held for a full FIFO may still be written after its
+	 * sender got -ETIME, and this txdone may then complete whichever
+	 * request is active. Clients that do not block (tx_block = false),
+	 * such as a remoteproc kick, are not affected: a kick is a doorbell
+	 * and the data is in shared memory.
+	 */
 	for_each_set_bit(p, &done, SUN55I_CHANS_PER_PROC)
 		mbox_chan_txdone(&chans[p], 0);
 
@@ -483,19 +492,25 @@ static int sun55i_msgbox_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, -EINVAL, "need %d resets, found %d\n",
 				     SUN55I_MAX_PROCESSORS, ret);
 
-	rst = devm_reset_control_array_get_shared(dev);
-	if (IS_ERR(rst))
-		return dev_err_probe(dev, PTR_ERR(rst), "failed to get resets\n");
-
 	/*
 	 * The DSP, CPUS and RISC-V banks also carry traffic between the other
 	 * processors, which may already be running. Asserting the reset would
-	 * wipe their FIFOs, so it is never asserted, on unbind or on a probe
-	 * failure, as in sun6i-msgbox.
+	 * wipe their FIFOs, so deassert each one individually (avoiding
+	 * reset_control_array_deassert()'s rollback asserts on failure) and
+	 * never assert them, on unbind or on a probe failure, as in
+	 * sun6i-msgbox.
 	 */
-	ret = reset_control_deassert(rst);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to deassert reset\n");
+	for (i = 0; i < SUN55I_MAX_PROCESSORS; i++) {
+		rst = devm_reset_control_get_shared_by_index(dev, i);
+		if (IS_ERR(rst))
+			return dev_err_probe(dev, PTR_ERR(rst),
+					     "failed to get reset %d\n", i);
+
+		ret = reset_control_deassert(rst);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to deassert reset %d\n", i);
+	}
 
 	/*
 	 * Disable all read IRQs and clear status, and disarm the host's write

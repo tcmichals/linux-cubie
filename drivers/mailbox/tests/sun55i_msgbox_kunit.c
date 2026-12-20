@@ -11,8 +11,7 @@
  *    the handler disarms, acks and ignores channels it did not arm; a
  *    held message is written by the handler once a slot is free; a
  *    startup() that cannot get the line never enables the receive IRQ,
- *    and the shutdown() the core then calls leaves the line alone;
- *    shutdown() disarms again after a handler re-armed the channel
+ *    and shutdown() leaves the line alone
  *  - the interrupt handler: delivery after the drain, outside the lock (a
  *    client may reply from its callback), per-channel isolation, several
  *    channels and ports in one pass, and the FIFO_MAX drain bound
@@ -781,6 +780,10 @@ static void test_irq_pending_with_empty_fifo(struct kunit *test)
 
 	/* No messages should be dispatched to client */
 	KUNIT_EXPECT_EQ(test, fix->sinks[8].count, 0);
+
+	/* The FIFO is empty, so the handler's clear takes effect */
+	KUNIT_EXPECT_EQ(test, mock_read_reg(fix, 0, stat_idx) &
+			SUN55I_MSGBOX_RD_IRQ_PEND_BIT(0), 0U);
 }
 
 static void test_irq_multi_channel_concurrency(struct kunit *test)
@@ -1216,8 +1219,9 @@ static void test_tx_irq_startup_enables_rx_after_line(struct kunit *test)
 /*
  * startup() that cannot get the TX-done line fails, and the core then clears
  * chan->cl: the receive IRQ must never have been enabled, or a handler on
- * another CPU could deliver to the cleared client. The core then calls
- * shutdown(), which must not release a line this channel never got.
+ * another CPU could deliver to the cleared client. Calling shutdown()
+ * directly after a failed startup() must not release a line this
+ * channel never got.
  */
 static void test_tx_irq_startup_failure_leaves_rx_off(struct kunit *test)
 {
