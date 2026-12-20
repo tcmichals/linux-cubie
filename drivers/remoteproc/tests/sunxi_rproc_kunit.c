@@ -182,6 +182,7 @@ static struct test_context *create_test_ctx(struct kunit *test)
 
 	ctx->rproc.priv = &ctx->priv;
 	ctx->priv.rproc = &ctx->rproc;
+	mutex_init(&ctx->rproc.lock);
 	INIT_LIST_HEAD(&ctx->rproc.carveouts);
 	INIT_LIST_HEAD(&ctx->rproc.dump_segments);
 	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test, mock_rproc_cleanup, &ctx->rproc), 0);
@@ -939,6 +940,19 @@ static void test_start_core_reset_failure(struct kunit *test)
 	KUNIT_EXPECT_TRUE(test, mp->asserted[RST_CORE]);
 }
 
+static void test_stop_core_reset_failure(struct kunit *test)
+{
+	struct test_context *ctx = create_test_ctx(test);
+	struct mock_providers *mp = use_mock_providers(test, ctx);
+
+	KUNIT_EXPECT_EQ(test, sunxi_rproc_ops.stop(&ctx->rproc), 0);
+	KUNIT_EXPECT_TRUE(test, mp->asserted[RST_CORE]);
+
+	/* The core may still run: the caller must not free its memory */
+	mp->fail_rst = BIT(RST_CORE);
+	KUNIT_EXPECT_EQ(test, sunxi_rproc_ops.stop(&ctx->rproc), -EIO);
+}
+
 /* ==================== prepare: power-up failure ==================== */
 
 static int mock_runtime_resume_fails(struct device *dev)
@@ -1203,6 +1217,7 @@ static struct kunit_case sunxi_rproc_test_cases[] = {
 	KUNIT_CASE(test_prepare_unprepare_order),
 	KUNIT_CASE_PARAM(test_prepare_unwinds_failure, prepare_fail_gen_params),
 	KUNIT_CASE(test_start_core_reset_failure),
+	KUNIT_CASE(test_stop_core_reset_failure),
 	/* Firmware */
 	KUNIT_CASE(test_sanity_check_machine),
 	KUNIT_CASE(test_parse_fw_resource_table),

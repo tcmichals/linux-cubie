@@ -357,9 +357,7 @@ static int sunxi_rproc_stop(struct rproc *rproc)
 	dev_dbg(priv->dev, "Halting %s core...\n", cfg->name);
 
 	/* Assert reset so the core stops executing */
-	reset_control_assert(priv->rst_core);
-
-	return 0;
+	return reset_control_assert(priv->rst_core);
 }
 
 /*
@@ -796,13 +794,18 @@ VISIBLE_IF_KUNIT
 int sunxi_rproc_suspend(struct device *dev)
 {
 	struct sunxi_rproc *priv = dev_get_drvdata(dev);
+	struct rproc *rproc = priv->rproc;
+	int ret = 0;
 
-	if (priv->rproc->state != RPROC_OFFLINE) {
+	/* A boot in progress sets the state only at its end: wait for it */
+	mutex_lock(&rproc->lock);
+	if (rproc->state != RPROC_OFFLINE) {
 		dev_err(dev, "stop the remote processor before system sleep\n");
-		return -EBUSY;
+		ret = -EBUSY;
 	}
+	mutex_unlock(&rproc->lock);
 
-	return 0;
+	return ret;
 }
 EXPORT_SYMBOL_IF_KUNIT(sunxi_rproc_suspend);
 
