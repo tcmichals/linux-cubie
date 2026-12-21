@@ -920,9 +920,9 @@ static void test_prepare_unprepare_order(struct kunit *test)
 
 	/* start() releases the core; stop() holds it again */
 	ctx->rproc.bootaddr = SUN55I_E906_SRAM_SPACE0_DA;
-	KUNIT_ASSERT_EQ(test, sunxi_rproc_start(&ctx->rproc), 0);
+	KUNIT_EXPECT_EQ(test, sunxi_rproc_start(&ctx->rproc), 0);
 	KUNIT_EXPECT_FALSE(test, mp->asserted[RST_CORE]);
-	KUNIT_ASSERT_EQ(test, sunxi_rproc_ops.stop(&ctx->rproc), 0);
+	KUNIT_EXPECT_EQ(test, sunxi_rproc_ops.stop(&ctx->rproc), 0);
 	KUNIT_EXPECT_TRUE(test, mp->asserted[RST_CORE]);
 
 	KUNIT_ASSERT_EQ(test, sunxi_rproc_unprepare(&ctx->rproc), 0);

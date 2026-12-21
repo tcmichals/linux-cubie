@@ -477,6 +477,12 @@ int sunxi_rproc_parse_fw(struct rproc *rproc, const struct firmware *fw)
 	for (i = 0; i < priv->num_rmem; i++) {
 		const struct sunxi_rproc_rmem *rmem = &priv->rmem[i];
 
+		/*
+		 * The device address is the host physical address, also for a
+		 * pool on an E906 SRAM: virtio writes host addresses into the
+		 * vring descriptors (no VIRTIO_F_ACCESS_PLATFORM), so the
+		 * firmware maps them to its own view of the SRAM.
+		 */
 		mem[i] = rproc_mem_entry_init(priv->dev, rmem->va,
 					      (dma_addr_t)rmem->phys,
 					      rmem->size, (u32)rmem->phys, NULL,
