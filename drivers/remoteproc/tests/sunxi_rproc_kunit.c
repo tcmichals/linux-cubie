@@ -1196,6 +1196,26 @@ static void test_suspend_refused_unless_offline(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, sunxi_rproc_suspend(dev), 0);
 }
 
+static void test_no_boot_between_suspend_and_resume(struct kunit *test)
+{
+	struct test_context *ctx = create_test_ctx(test);
+	struct device *dev = ctx->priv.dev;
+
+	use_mmio_mocks(ctx);
+	dev_set_drvdata(dev, &ctx->priv);
+	ctx->rproc.state = RPROC_OFFLINE;
+	ctx->mock_remap_reg = REMAP_DSP_BIT;
+
+	/* An auto boot whose firmware arrives after the check must not start */
+	KUNIT_ASSERT_EQ(test, sunxi_rproc_suspend(dev), 0);
+	KUNIT_EXPECT_EQ(test, sunxi_rproc_prepare(&ctx->rproc), -EBUSY);
+	KUNIT_EXPECT_EQ(test, ctx->mock_remap_reg, REMAP_DSP_BIT);
+
+	KUNIT_ASSERT_EQ(test, sunxi_rproc_resume(dev), 0);
+	KUNIT_EXPECT_EQ(test, sunxi_rproc_prepare(&ctx->rproc), 0);
+	KUNIT_EXPECT_EQ(test, sunxi_rproc_unprepare(&ctx->rproc), 0);
+}
+
 static struct kunit_case sunxi_rproc_test_cases[] = {
 	/* da_to_va: SRAM windows */
 	KUNIT_CASE(test_da_to_va_zero_length_returns_null),
@@ -1227,6 +1247,7 @@ static struct kunit_case sunxi_rproc_test_cases[] = {
 	KUNIT_CASE(test_rx_callback_defers_to_workqueue),
 	KUNIT_CASE(test_vq_work_notifies_every_vring),
 	KUNIT_CASE(test_suspend_refused_unless_offline),
+	KUNIT_CASE(test_no_boot_between_suspend_and_resume),
 	{}
 };
 

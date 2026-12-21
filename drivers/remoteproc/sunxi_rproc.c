@@ -215,6 +215,10 @@ int sunxi_rproc_prepare(struct rproc *rproc)
 	u32 remap_val;
 	int ret;
 
+	/* A boot that started after sunxi_rproc_suspend() would run into sleep */
+	if (priv->sleeping)
+		return -EBUSY;
+
 	/* 0. Power up the RISC-V and SRAM power domains */
 	ret = pm_runtime_resume_and_get(priv->dev);
 	if (ret) {
@@ -788,7 +792,9 @@ static void sunxi_rproc_remove(struct platform_device *pdev)
 
 /*
  * System sleep powers off the core and the SRAM its firmware runs from, and
- * nothing would restart it on resume. Refuse to sleep until it is stopped.
+ * nothing would restart it on resume. Refuse to sleep until it is stopped,
+ * and refuse a boot (an auto boot whose firmware arrives late, or a start
+ * from sysfs) until resume.
  */
 VISIBLE_IF_KUNIT
 int sunxi_rproc_suspend(struct device *dev)
@@ -797,11 +803,16 @@ int sunxi_rproc_suspend(struct device *dev)
 	struct rproc *rproc = priv->rproc;
 	int ret = 0;
 
-	/* A boot in progress sets the state only at its end: wait for it */
+	/*
+	 * A boot in progress sets the state only at its end: wait for it.
+	 * prepare() runs under the same lock and checks sleeping.
+	 */
 	mutex_lock(&rproc->lock);
 	if (rproc->state != RPROC_OFFLINE) {
 		dev_err(dev, "stop the remote processor before system sleep\n");
 		ret = -EBUSY;
+	} else {
+		priv->sleeping = true;
 	}
 	mutex_unlock(&rproc->lock);
 
@@ -809,7 +820,21 @@ int sunxi_rproc_suspend(struct device *dev)
 }
 EXPORT_SYMBOL_IF_KUNIT(sunxi_rproc_suspend);
 
-static DEFINE_SIMPLE_DEV_PM_OPS(sunxi_rproc_pm_ops, sunxi_rproc_suspend, NULL);
+VISIBLE_IF_KUNIT
+int sunxi_rproc_resume(struct device *dev)
+{
+	struct sunxi_rproc *priv = dev_get_drvdata(dev);
+
+	mutex_lock(&priv->rproc->lock);
+	priv->sleeping = false;
+	mutex_unlock(&priv->rproc->lock);
+
+	return 0;
+}
+EXPORT_SYMBOL_IF_KUNIT(sunxi_rproc_resume);
+
+static DEFINE_SIMPLE_DEV_PM_OPS(sunxi_rproc_pm_ops, sunxi_rproc_suspend,
+				sunxi_rproc_resume);
 
 static const struct of_device_id sunxi_rproc_of_match[] = {
 	/* The A523, A527 and T527 are one die, so one compatible covers all three */

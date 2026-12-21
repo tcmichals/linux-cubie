@@ -99,6 +99,9 @@ struct sunxi_rproc {
 	struct mbox_chan *mbox_chan;
 	struct workqueue_struct *workqueue;
 	struct work_struct vq_work;
+
+	/* Set from system suspend to resume: no boot may power up the core */
+	bool sleeping;
 };
 
 #if IS_ENABLED(CONFIG_KUNIT)
@@ -116,6 +119,7 @@ int sunxi_rproc_start(struct rproc *rproc);
 int sunxi_rproc_parse_fw(struct rproc *rproc, const struct firmware *fw);
 void sunxi_rproc_kick(struct rproc *rproc, int vqid);
 int sunxi_rproc_suspend(struct device *dev);
+int sunxi_rproc_resume(struct device *dev);
 void sunxi_rproc_mb_rx_callback(struct mbox_client *cl, void *data);
 void *sunxi_rproc_da_to_va(struct rproc *rproc, u64 da, size_t len, bool *is_iomem);
 #endif
