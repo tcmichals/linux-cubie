@@ -41,14 +41,14 @@
 #define DRIVER_NAME "sunxi-rproc"
 
 static const struct sunxi_rproc_att sun55i_rproc_att[] = {
-	/* dev addr (remote)         , sys addr (host PA)    , size                   , flags */
+	/* Device address, host physical address, size, flags */
 	/* E906 view of SRAM space 0 and space 1 */
 	{ SUN55I_E906_SRAM_SPACE0_DA, SUN55I_SRAM_SPACE0_SYS, SUN55I_SRAM_SPACE0_SIZE,
 	  SUNXI_RPROC_ATT_IOMEM },
 	{ SUN55I_E906_SRAM_SPACE1_DA, SUN55I_SRAM_SPACE1_SYS, SUN55I_SRAM_SPACE1_SIZE,
 	  SUNXI_RPROC_ATT_IOMEM },
 
-	/* Host addresses, used for vrings and buffers Linux allocates in SRAM */
+	/* Host addresses: vrings and buffers that Linux allocates in SRAM */
 	{ SUN55I_SRAM_SPACE0_SYS, SUN55I_SRAM_SPACE0_SYS, SUN55I_SRAM_SPACE0_SIZE,
 	  SUNXI_RPROC_ATT_IOMEM },
 	{ SUN55I_SRAM_SPACE1_SYS, SUN55I_SRAM_SPACE1_SYS, SUN55I_SRAM_SPACE1_SIZE,
@@ -90,8 +90,8 @@ void sunxi_rproc_memset_io(void __iomem *addr, int val, size_t len)
 EXPORT_SYMBOL_IF_KUNIT(sunxi_rproc_memset_io);
 
 /* The core's address for host address @sys: the first ATT entry covering it */
-static int sunxi_rproc_sys_to_da(const struct sunxi_rproc_cfg *cfg, phys_addr_t sys,
-				 size_t len, u64 *da)
+static int sunxi_rproc_sys_to_da(const struct sunxi_rproc_cfg *cfg,
+				 phys_addr_t sys, size_t len, u64 *da)
 {
 	size_t i;
 
@@ -109,7 +109,8 @@ static int sunxi_rproc_sys_to_da(const struct sunxi_rproc_cfg *cfg, phys_addr_t 
 }
 
 /* Does [@da, @da + @len) overlap a window of the core's address map? */
-static bool sunxi_rproc_att_overlaps(const struct sunxi_rproc_cfg *cfg, u64 da, size_t len)
+static bool sunxi_rproc_att_overlaps(const struct sunxi_rproc_cfg *cfg, u64 da,
+				     size_t len)
 {
 	size_t i;
 
@@ -123,8 +124,9 @@ static bool sunxi_rproc_att_overlaps(const struct sunxi_rproc_cfg *cfg, u64 da, 
 	return false;
 }
 
-/* The mapping of host range [@sys, @sys + @len) if it lies in one of the SRAMs */
-static void __iomem *sunxi_rproc_sram_va(struct sunxi_rproc *priv, u64 sys, size_t len)
+/* The mapping of host range [@sys, @sys + @len) if it lies in an SRAM */
+static void __iomem *sunxi_rproc_sram_va(struct sunxi_rproc *priv, u64 sys,
+					 size_t len)
 {
 	if (priv->sram0_va && sys >= priv->sram0_phys &&
 	    len <= priv->sram0_size &&
@@ -152,7 +154,8 @@ EXPORT_SYMBOL_IF_KUNIT(sunxi_rproc_vq_notify);
 VISIBLE_IF_KUNIT
 void sunxi_rproc_vq_work(struct work_struct *work)
 {
-	struct sunxi_rproc *priv = container_of(work, struct sunxi_rproc, vq_work);
+	struct sunxi_rproc *priv =
+		container_of(work, struct sunxi_rproc, vq_work);
 	struct rproc *rproc = priv->rproc;
 
 	mutex_lock(&rproc->lock);
@@ -188,7 +191,8 @@ static void sunxi_rproc_add_dump_segments(struct rproc *rproc)
 	int ret;
 
 	/* probe() checked that both SRAMs are in the core's address map */
-	ret = sunxi_rproc_sys_to_da(priv->cfg, priv->sram0_phys, priv->sram0_size, &da0);
+	ret = sunxi_rproc_sys_to_da(priv->cfg, priv->sram0_phys,
+				    priv->sram0_size, &da0);
 	if (!ret)
 		ret = sunxi_rproc_sys_to_da(priv->cfg, priv->sram1_phys,
 					    priv->sram1_size, &da1);
@@ -203,9 +207,10 @@ static void sunxi_rproc_add_dump_segments(struct rproc *rproc)
 						 priv->rmem[i].size);
 	}
 
-	/* A dump is a debugging aid: a missing segment does not stop the boot */
+	/* A dump is a debugging aid: a missing segment does not stop a boot */
 	if (ret)
-		dev_warn(priv->dev, "crash dump segments incomplete: %d\n", ret);
+		dev_warn(priv->dev,
+			 "crash dump segments incomplete: %d\n", ret);
 }
 
 VISIBLE_IF_KUNIT
@@ -215,7 +220,7 @@ int sunxi_rproc_prepare(struct rproc *rproc)
 	u32 remap_val;
 	int ret;
 
-	/* A boot that started after sunxi_rproc_suspend() would run into sleep */
+	/* A boot started after sunxi_rproc_suspend() would run into sleep */
 	if (priv->sleeping)
 		return -EBUSY;
 
@@ -319,7 +324,7 @@ int sunxi_rproc_unprepare(struct rproc *rproc)
 	reset_control_assert(priv->rst_sram);
 	reset_control_assert(priv->rst_cfg);
 
-	/* Synchronous, so the domains are off before an unbind disables runtime PM */
+	/* Synchronous: power off before an unbind disables runtime PM */
 	pm_runtime_put_sync(priv->dev);
 
 	return 0;
@@ -340,7 +345,8 @@ int sunxi_rproc_start(struct rproc *rproc)
 		return -EINVAL;
 
 	/* Program the reset vector and flush it before releasing the core */
-	sunxi_rproc_writel((u32)rproc->bootaddr, priv->cfg_va + cfg->boot_reg_offset);
+	sunxi_rproc_writel((u32)rproc->bootaddr,
+			   priv->cfg_va + cfg->boot_reg_offset);
 	sunxi_rproc_readl(priv->cfg_va + cfg->boot_reg_offset);
 
 	ret = reset_control_deassert(priv->rst_core);
@@ -371,7 +377,9 @@ static int sunxi_rproc_stop(struct rproc *rproc)
  * immutable static storage, one entry per vring, so nothing is rewritten
  * while queued.
  */
-static const u32 sunxi_rproc_kick_msg[SUNXI_RPROC_MAX_VRINGS] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+static const u32 sunxi_rproc_kick_msg[SUNXI_RPROC_MAX_VRINGS] = {
+	0, 1, 2, 3, 4, 5, 6, 7
+};
 
 VISIBLE_IF_KUNIT
 void sunxi_rproc_kick(struct rproc *rproc, int vqid)
@@ -385,19 +393,22 @@ void sunxi_rproc_kick(struct rproc *rproc, int vqid)
 	}
 
 	if (vqid < 0 || vqid >= ARRAY_SIZE(sunxi_rproc_kick_msg)) {
-		dev_err_ratelimited(priv->dev, "no kick payload for vring %d\n", vqid);
+		dev_err_ratelimited(priv->dev,
+				    "no kick payload for vring %d\n", vqid);
 		return;
 	}
 
 	ret = mbox_send_message(priv->mbox_chan,
 				(void *)&sunxi_rproc_kick_msg[vqid]);
 	if (ret < 0)
-		dev_err_ratelimited(priv->dev, "failed to send mailbox kick: %d\n", ret);
+		dev_err_ratelimited(priv->dev,
+				    "failed to send mailbox kick: %d\n", ret);
 }
 EXPORT_SYMBOL_IF_KUNIT(sunxi_rproc_kick);
 
 VISIBLE_IF_KUNIT
-void *sunxi_rproc_da_to_va(struct rproc *rproc, u64 da, size_t len, bool *is_iomem)
+void *sunxi_rproc_da_to_va(struct rproc *rproc, u64 da, size_t len,
+			   bool *is_iomem)
 {
 	struct sunxi_rproc *priv = rproc->priv;
 	const struct sunxi_rproc_cfg *cfg = priv->cfg;
@@ -431,8 +442,9 @@ void *sunxi_rproc_da_to_va(struct rproc *rproc, u64 da, size_t len, bool *is_iom
 }
 EXPORT_SYMBOL_IF_KUNIT(sunxi_rproc_da_to_va);
 
-/* The E906 is RV32: refuse firmware built for another core before it is loaded */
-static int sunxi_rproc_sanity_check(struct rproc *rproc, const struct firmware *fw)
+/* The E906 is RV32: refuse firmware for another core before it is loaded */
+static int sunxi_rproc_sanity_check(struct rproc *rproc,
+				    const struct firmware *fw)
 {
 	int ret;
 
@@ -465,9 +477,10 @@ int sunxi_rproc_parse_fw(struct rproc *rproc, const struct firmware *fw)
 	for (i = 0; i < priv->num_rmem; i++) {
 		const struct sunxi_rproc_rmem *rmem = &priv->rmem[i];
 
-		mem[i] = rproc_mem_entry_init(priv->dev, rmem->va, (dma_addr_t)rmem->phys,
-					      rmem->size, (u32)rmem->phys, NULL, NULL,
-					      "%s", rmem->name);
+		mem[i] = rproc_mem_entry_init(priv->dev, rmem->va,
+					      (dma_addr_t)rmem->phys,
+					      rmem->size, (u32)rmem->phys, NULL,
+					      NULL, "%s", rmem->name);
 		if (!mem[i]) {
 			ret = -ENOMEM;
 			goto err_free_mem;
@@ -481,7 +494,8 @@ int sunxi_rproc_parse_fw(struct rproc *rproc, const struct firmware *fw)
 	 */
 	ret = rproc_elf_load_rsc_table(rproc, fw);
 	if (ret == -EINVAL)
-		dev_dbg(&rproc->dev, "no usable resource table in the firmware\n");
+		dev_dbg(&rproc->dev,
+			"no usable resource table in the firmware\n");
 	else if (ret)
 		goto err_free_mem;
 
@@ -516,7 +530,8 @@ const struct rproc_ops sunxi_rproc_ops = {
 EXPORT_SYMBOL_IF_KUNIT(sunxi_rproc_ops);
 
 static int sunxi_rproc_map_sram(struct platform_device *pdev, const char *name,
-				void __iomem **va, phys_addr_t *phys, size_t *size)
+				void __iomem **va, phys_addr_t *phys,
+				size_t *size)
 {
 	struct device *dev = &pdev->dev;
 	struct sunxi_rproc *priv = platform_get_drvdata(pdev);
@@ -526,11 +541,14 @@ static int sunxi_rproc_map_sram(struct platform_device *pdev, const char *name,
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
 	*va = devm_ioremap_resource_wc(dev, res);
 	if (IS_ERR(*va))
-		return dev_err_probe(dev, PTR_ERR(*va), "failed to map '%s'\n", name);
+		return dev_err_probe(dev, PTR_ERR(*va),
+				     "failed to map '%s'\n", name);
 
-	/* The address map of the core comes from the SoC table: they must agree */
-	if (sunxi_rproc_sys_to_da(priv->cfg, res->start, resource_size(res), &da))
-		return dev_err_probe(dev, -EINVAL, "'%s' %pR is not in the %s address map\n",
+	/* The core's address map comes from the SoC table: they must agree */
+	if (sunxi_rproc_sys_to_da(priv->cfg, res->start, resource_size(res),
+				  &da))
+		return dev_err_probe(dev, -EINVAL,
+				     "'%s' %pR is not in the %s address map\n",
 				     name, res, priv->cfg->name);
 
 	*phys = res->start;
@@ -539,7 +557,8 @@ static int sunxi_rproc_map_sram(struct platform_device *pdev, const char *name,
 	return 0;
 }
 
-static int sunxi_rproc_register_mem(struct platform_device *pdev, struct sunxi_rproc *priv)
+static int sunxi_rproc_register_mem(struct platform_device *pdev,
+				    struct sunxi_rproc *priv)
 {
 	struct device *dev = &pdev->dev;
 	struct resource *res;
@@ -547,15 +566,16 @@ static int sunxi_rproc_register_mem(struct platform_device *pdev, struct sunxi_r
 
 	priv->cfg_va = devm_platform_ioremap_resource_byname(pdev, "cfg");
 	if (IS_ERR(priv->cfg_va))
-		return dev_err_probe(dev, PTR_ERR(priv->cfg_va), "failed to map 'cfg'\n");
+		return dev_err_probe(dev, PTR_ERR(priv->cfg_va),
+				     "failed to map 'cfg'\n");
 
-	ret = sunxi_rproc_map_sram(pdev, "sram-a3-0", &priv->sram0_va, &priv->sram0_phys,
-				   &priv->sram0_size);
+	ret = sunxi_rproc_map_sram(pdev, "sram-a3-0", &priv->sram0_va,
+				   &priv->sram0_phys, &priv->sram0_size);
 	if (ret)
 		return ret;
 
-	ret = sunxi_rproc_map_sram(pdev, "sram-a3-1", &priv->sram1_va, &priv->sram1_phys,
-				   &priv->sram1_size);
+	ret = sunxi_rproc_map_sram(pdev, "sram-a3-1", &priv->sram1_va,
+				   &priv->sram1_phys, &priv->sram1_size);
 	if (ret)
 		return ret;
 
@@ -565,7 +585,8 @@ static int sunxi_rproc_register_mem(struct platform_device *pdev, struct sunxi_r
 	 */
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "remap");
 	if (!res)
-		return dev_err_probe(dev, -EINVAL, "missing 'remap' register\n");
+		return dev_err_probe(dev, -EINVAL,
+				     "missing 'remap' register\n");
 	priv->remap_va = devm_ioremap(dev, res->start, resource_size(res));
 	if (!priv->remap_va)
 		return dev_err_probe(dev, -ENOMEM, "failed to map 'remap'\n");
@@ -583,13 +604,15 @@ static int sunxi_rproc_parse_memory_regions(struct sunxi_rproc *priv)
 	if (count <= 0)
 		return 0;
 	if (count > SUNXI_RPROC_MAX_RMEM)
-		return dev_err_probe(dev, -EINVAL, "too many memory-region entries (%d)\n",
+		return dev_err_probe(dev, -EINVAL,
+				     "too many memory-region entries (%d)\n",
 				     count);
 
 	/* memory-region[0] is the DMA pool for vrings and vdev buffers */
 	ret = devm_of_reserved_mem_device_init(dev);
 	if (ret)
-		return dev_err_probe(dev, ret, "failed to set up the DMA pool\n");
+		return dev_err_probe(dev, ret,
+				     "failed to set up the DMA pool\n");
 
 	for (i = 0; i < count; i++) {
 		struct sunxi_rproc_rmem *rmem = &priv->rmem[i];
@@ -598,22 +621,25 @@ static int sunxi_rproc_parse_memory_regions(struct sunxi_rproc *priv)
 
 		ret = of_reserved_mem_region_to_resource(np, i, &res);
 		if (ret)
-			return dev_err_probe(dev, ret, "invalid memory-region %d\n", i);
+			return dev_err_probe(dev, ret,
+					     "invalid memory-region %d\n", i);
 
-		/* The core addresses memory with 32 bits (carveout da is a u32) */
+		/* The core uses 32-bit addresses (carveout da is a u32) */
 		if (res.end > U32_MAX)
 			return dev_err_probe(dev, -EINVAL,
 					     "memory-region %d above 4 GiB\n", i);
 
-		if (of_property_read_string_index(np, "memory-region-names", i, &rmem->name))
-			rmem->name = devm_kasprintf(dev, GFP_KERNEL, "rmem%d", i);
+		if (of_property_read_string_index(np, "memory-region-names", i,
+						  &rmem->name))
+			rmem->name =
+				devm_kasprintf(dev, GFP_KERNEL, "rmem%d", i);
 		if (!rmem->name)
 			return -ENOMEM;
 
 		rmem->phys = res.start;
 		rmem->size = resource_size(&res);
 
-		/* A pool placed on one of the core's SRAMs reuses its mapping */
+		/* A pool on one of the core's SRAMs reuses its mapping */
 		sram = sunxi_rproc_sram_va(priv, rmem->phys, rmem->size);
 		if (sram) {
 			rmem->va = (__force void *)sram;
@@ -632,7 +658,8 @@ static int sunxi_rproc_parse_memory_regions(struct sunxi_rproc *priv)
 					     i, &res);
 
 		/* Same attribute as the DMA pool, so no WB/WC alias */
-		rmem->va = devm_memremap(dev, rmem->phys, rmem->size, MEMREMAP_WC);
+		rmem->va =
+			devm_memremap(dev, rmem->phys, rmem->size, MEMREMAP_WC);
 		if (IS_ERR(rmem->va))
 			return dev_err_probe(dev, PTR_ERR(rmem->va),
 					     "failed to map %s\n", rmem->name);
@@ -648,7 +675,7 @@ static void sunxi_rproc_free_mbox(struct sunxi_rproc *priv)
 		mbox_free_channel(priv->mbox_chan);
 	priv->mbox_chan = NULL;
 
-	/* No rx callback can queue the work any more once the channel is freed */
+	/* Once the channel is freed, no rx callback can queue the work */
 	cancel_work_sync(&priv->vq_work);
 }
 
@@ -666,7 +693,7 @@ static int sunxi_rproc_probe(struct platform_device *pdev)
 	struct rproc *rproc;
 	int ret;
 
-	/* firmware-name is optional: the default is kept only when it is absent */
+	/* Optional firmware-name: the default is kept only when it is absent */
 	ret = rproc_of_parse_firmware(dev, 0, &fw_name);
 	if (ret && ret != -EINVAL)
 		return dev_err_probe(dev, ret, "invalid firmware-name\n");
@@ -692,13 +719,15 @@ static int sunxi_rproc_probe(struct platform_device *pdev)
 	rproc_coredump_set_elf_info(rproc, ELFCLASS32, EM_RISCV);
 
 	/*
-	 * The core and its SRAM sit in two PPU power domains. With more than one
-	 * domain the driver core does not attach them, so do it here; runtime PM
-	 * of this device then powers both, from prepare() to unprepare().
+	 * The core and its SRAM sit in two PPU power domains. With more than
+	 * one domain the driver core does not attach them, so do it here;
+	 * runtime PM of this device then powers both, from prepare() to
+	 * unprepare().
 	 */
 	ret = devm_pm_domain_attach_list(dev, &pd_data, &pd_list);
 	if (ret < 0)
-		return dev_err_probe(dev, ret, "failed to attach power domains\n");
+		return dev_err_probe(dev, ret,
+				     "failed to attach power domains\n");
 
 	ret = devm_pm_runtime_enable(dev);
 	if (ret)
@@ -706,27 +735,33 @@ static int sunxi_rproc_probe(struct platform_device *pdev)
 
 	priv->clk_bus = devm_clk_get(dev, "bus");
 	if (IS_ERR(priv->clk_bus))
-		return dev_err_probe(dev, PTR_ERR(priv->clk_bus), "failed to get 'bus' clock\n");
+		return dev_err_probe(dev, PTR_ERR(priv->clk_bus),
+				     "failed to get 'bus' clock\n");
 
 	priv->clk_core = devm_clk_get(dev, "core");
 	if (IS_ERR(priv->clk_core))
-		return dev_err_probe(dev, PTR_ERR(priv->clk_core), "failed to get 'core' clock\n");
+		return dev_err_probe(dev, PTR_ERR(priv->clk_core),
+				     "failed to get 'core' clock\n");
 
 	priv->clk_sram = devm_clk_get(dev, "sram");
 	if (IS_ERR(priv->clk_sram))
-		return dev_err_probe(dev, PTR_ERR(priv->clk_sram), "failed to get 'sram' clock\n");
+		return dev_err_probe(dev, PTR_ERR(priv->clk_sram),
+				     "failed to get 'sram' clock\n");
 
 	priv->rst_cfg = devm_reset_control_get_exclusive(dev, "cfg");
 	if (IS_ERR(priv->rst_cfg))
-		return dev_err_probe(dev, PTR_ERR(priv->rst_cfg), "failed to get 'cfg' reset\n");
+		return dev_err_probe(dev, PTR_ERR(priv->rst_cfg),
+				     "failed to get 'cfg' reset\n");
 
 	priv->rst_core = devm_reset_control_get_exclusive(dev, "core");
 	if (IS_ERR(priv->rst_core))
-		return dev_err_probe(dev, PTR_ERR(priv->rst_core), "failed to get 'core' reset\n");
+		return dev_err_probe(dev, PTR_ERR(priv->rst_core),
+				     "failed to get 'core' reset\n");
 
 	priv->rst_sram = devm_reset_control_get_exclusive(dev, "sram");
 	if (IS_ERR(priv->rst_sram))
-		return dev_err_probe(dev, PTR_ERR(priv->rst_sram), "failed to get 'sram' reset\n");
+		return dev_err_probe(dev, PTR_ERR(priv->rst_sram),
+				     "failed to get 'sram' reset\n");
 
 	priv->rst_debug = devm_reset_control_get_exclusive(dev, "debug");
 	if (IS_ERR(priv->rst_debug))
@@ -747,7 +782,8 @@ static int sunxi_rproc_probe(struct platform_device *pdev)
 	INIT_WORK(&priv->vq_work, sunxi_rproc_vq_work);
 
 	if (of_property_present(dev->of_node, "mboxes")) {
-		priv->workqueue = devm_alloc_ordered_workqueue(dev, "%s", WQ_HIGHPRI,
+		priv->workqueue = devm_alloc_ordered_workqueue(dev, "%s",
+							       WQ_HIGHPRI,
 							       dev_name(dev));
 		if (!priv->workqueue)
 			return -ENOMEM;
@@ -757,21 +793,24 @@ static int sunxi_rproc_probe(struct platform_device *pdev)
 		priv->cl.tx_block = false;
 		priv->cl.knows_txdone = false;
 
-		/* One channel carries kicks to the core and notifications from it */
+		/* One channel: kicks to the core and notifications from it */
 		priv->mbox_chan = mbox_request_channel(&priv->cl, 0);
 		if (IS_ERR(priv->mbox_chan)) {
 			ret = PTR_ERR(priv->mbox_chan);
 			priv->mbox_chan = NULL;
-			return dev_err_probe(dev, ret, "failed to request mailbox\n");
+			return dev_err_probe(dev, ret,
+					     "failed to request mailbox\n");
 		}
 	} else {
-		dev_dbg(dev, "no mboxes configured; operating in standalone mode\n");
+		dev_dbg(dev,
+			"no mboxes configured; operating in standalone mode\n");
 	}
 
 	ret = rproc_add(rproc);
 	if (ret) {
 		sunxi_rproc_free_mbox(priv);
-		return dev_err_probe(dev, ret, "failed to register rproc device\n");
+		return dev_err_probe(dev, ret,
+				     "failed to register rproc device\n");
 	}
 
 	return 0;
@@ -837,8 +876,9 @@ static DEFINE_SIMPLE_DEV_PM_OPS(sunxi_rproc_pm_ops, sunxi_rproc_suspend,
 				sunxi_rproc_resume);
 
 static const struct of_device_id sunxi_rproc_of_match[] = {
-	/* The A523, A527 and T527 are one die, so one compatible covers all three */
-	{ .compatible = "allwinner,sun55i-a523-rproc", .data = &sun55i_riscv_cfg },
+	/* A523, A527 and T527 are one die: one compatible covers all three */
+	{ .compatible = "allwinner,sun55i-a523-rproc",
+	  .data = &sun55i_riscv_cfg },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, sunxi_rproc_of_match);

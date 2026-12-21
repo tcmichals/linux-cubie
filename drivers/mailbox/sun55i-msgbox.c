@@ -80,8 +80,8 @@ EXPORT_SYMBOL_IF_KUNIT(sun55i_msgbox_chan_to_route);
  * bit.
  * Returns the number of messages read.
  */
-static int sun55i_msgbox_rx_drain(struct sun55i_msgbox *mbox, int local_n, int p,
-				  u32 *msgs)
+static int sun55i_msgbox_rx_drain(struct sun55i_msgbox *mbox, int local_n,
+				  int p, u32 *msgs)
 {
 	void __iomem *base = mbox->regs[SUN55I_PROC_ARM];
 	int count = 0;
@@ -89,7 +89,8 @@ static int sun55i_msgbox_rx_drain(struct sun55i_msgbox *mbox, int local_n, int p
 	lockdep_assert_held(&mbox->lock);
 
 	while (count < SUN55I_FIFO_MAX &&
-	       (sun55i_msgbox_readl(base + SUN55I_MSGBOX_MSG_STATUS(local_n, p)) &
+	       (sun55i_msgbox_readl(base +
+				    SUN55I_MSGBOX_MSG_STATUS(local_n, p)) &
 		SUN55I_MSGBOX_MSG_NUM_MASK))
 		msgs[count++] = sun55i_msgbox_readl(base + SUN55I_MSGBOX_MSG_FIFO(local_n, p));
 
@@ -166,8 +167,9 @@ static u32 sun55i_msgbox_tx_count(struct sun55i_msgbox *mbox, int remote_id,
  * before enabling, so a stale bit does not fire at once; if a slot has been
  * freed meanwhile the clear is ignored and the IRQ fires, as it should.
  */
-static void __sun55i_msgbox_tx_irq_enable(struct sun55i_msgbox *mbox, int remote_id,
-					  int remote_n, int p, bool enable)
+static void __sun55i_msgbox_tx_irq_enable(struct sun55i_msgbox *mbox,
+					  int remote_id, int remote_n, int p,
+					  bool enable)
 {
 	void __iomem *base = mbox->regs[remote_id];
 	void __iomem *reg = base + SUN55I_MSGBOX_WRITE_IRQ_ENABLE(remote_n);
@@ -193,7 +195,8 @@ irqreturn_t sun55i_msgbox_tx_irq(int irq, void *dev_id)
 	struct sun55i_msgbox *mbox = tx->mbox;
 	const struct sun55i_route *route = &sun55i_msgbox_routes[tx->local_n];
 	void __iomem *base = mbox->regs[route->remote_id];
-	struct mbox_chan *chans = &mbox->controller.chans[tx->local_n * SUN55I_CHANS_PER_PROC];
+	struct mbox_chan *chans =
+		&mbox->controller.chans[tx->local_n * SUN55I_CHANS_PER_PROC];
 	unsigned long flags, done = 0;
 	u32 en, pend;
 	int p;
@@ -256,10 +259,11 @@ static int sun55i_msgbox_tx_irq_get(struct sun55i_msgbox *mbox, int local_n)
 
 	mutex_lock(&mbox->tx_irq_lock);
 	if (!tx->users) {
-		ret = request_irq(tx->irq, sun55i_msgbox_tx_irq, 0, tx->name, tx);
+		ret = request_irq(tx->irq, sun55i_msgbox_tx_irq, 0,
+				  tx->name, tx);
 		if (ret)
-			dev_err(mbox->controller.dev, "failed to request %s: %d\n",
-				tx->name, ret);
+			dev_err(mbox->controller.dev,
+				"failed to request %s: %d\n", tx->name, ret);
 	}
 	if (!ret)
 		tx->users++;
@@ -276,7 +280,7 @@ static void sun55i_msgbox_tx_irq_put(struct sun55i_msgbox *mbox, int local_n)
 	if (!--tx->users) {
 		free_irq(tx->irq, tx);
 	} else {
-		/* The line stays in use: wait for a running handler to finish */
+		/* The line stays in use: let a running handler finish */
 		synchronize_irq(tx->irq);
 	}
 	mutex_unlock(&mbox->tx_irq_lock);
@@ -350,8 +354,8 @@ static int sun55i_msgbox_startup(struct mbox_chan *chan)
 	sun55i_msgbox_chan_to_route(n, &local_n, &p, &remote_id, &remote_n);
 
 	/*
-	 * Get the TX-done line before the receive IRQ is enabled: on failure the
-	 * core clears chan->cl, which a receive handler must not be using.
+	 * Get the TX-done line before the receive IRQ is enabled: on failure
+	 * the core clears chan->cl, which a receive handler must not be using.
 	 */
 	sun55i_msgbox_writel(SUN55I_MSGBOX_WR_IRQ_THR_ONE_FREE, mbox->regs[remote_id] +
 			     SUN55I_MSGBOX_WRITE_IRQ_THRESHOLD(remote_n, p));
@@ -365,9 +369,11 @@ static int sun55i_msgbox_startup(struct mbox_chan *chan)
 	spin_lock_irqsave(&mbox->lock, flags);
 	clear_bit(n, &mbox->shutting_down);
 	sun55i_msgbox_rx_drain(mbox, local_n, p, stale);
-	val = sun55i_msgbox_readl(base + SUN55I_MSGBOX_READ_IRQ_ENABLE(local_n));
+	val = sun55i_msgbox_readl(base +
+				  SUN55I_MSGBOX_READ_IRQ_ENABLE(local_n));
 	val |= SUN55I_MSGBOX_RD_IRQ_EN_BIT(p);
-	sun55i_msgbox_writel(val, base + SUN55I_MSGBOX_READ_IRQ_ENABLE(local_n));
+	sun55i_msgbox_writel(val,
+			     base + SUN55I_MSGBOX_READ_IRQ_ENABLE(local_n));
 	spin_unlock_irqrestore(&mbox->lock, flags);
 
 	return 0;
@@ -392,14 +398,16 @@ static void sun55i_msgbox_shutdown(struct mbox_chan *chan)
 	 */
 	spin_lock_irqsave(&mbox->lock, flags);
 	set_bit(n, &mbox->shutting_down);
-	val = sun55i_msgbox_readl(base + SUN55I_MSGBOX_READ_IRQ_ENABLE(local_n));
+	val = sun55i_msgbox_readl(base +
+				  SUN55I_MSGBOX_READ_IRQ_ENABLE(local_n));
 	val &= ~SUN55I_MSGBOX_RD_IRQ_EN_BIT(p);
-	sun55i_msgbox_writel(val, base + SUN55I_MSGBOX_READ_IRQ_ENABLE(local_n));
+	sun55i_msgbox_writel(val,
+			     base + SUN55I_MSGBOX_READ_IRQ_ENABLE(local_n));
 	__clear_bit(n, &mbox->tx_held);
 	__sun55i_msgbox_tx_irq_enable(mbox, remote_id, remote_n, p, false);
 	spin_unlock_irqrestore(&mbox->lock, flags);
 
-	/* The handler delivers outside the lock: let it finish with this channel */
+	/* The handler delivers outside the lock: let it finish */
 	synchronize_irq(mbox->irq);
 
 	/* Release the line only if this channel's startup() got it */
@@ -518,10 +526,12 @@ static int sun55i_msgbox_probe(struct platform_device *pdev)
 	 * left on.
 	 */
 	for (local_n = 0; local_n < SUN55I_NUM_ROUTES; local_n++) {
-		const struct sun55i_route *route = &sun55i_msgbox_routes[local_n];
+		const struct sun55i_route *route =
+			&sun55i_msgbox_routes[local_n];
 		void __iomem *base = mbox->regs[SUN55I_PROC_ARM];
-		void __iomem *wr_en = mbox->regs[route->remote_id] +
-				      SUN55I_MSGBOX_WRITE_IRQ_ENABLE(route->remote_n);
+		void __iomem *wr_en =
+			mbox->regs[route->remote_id] +
+			SUN55I_MSGBOX_WRITE_IRQ_ENABLE(route->remote_n);
 		u32 val = sun55i_msgbox_readl(wr_en);
 		int p;
 
@@ -538,7 +548,8 @@ static int sun55i_msgbox_probe(struct platform_device *pdev)
 	if (irq < 0)
 		return irq;
 
-	ret = devm_request_irq(dev, irq, sun55i_msgbox_irq, 0, dev_name(dev), mbox);
+	ret = devm_request_irq(dev, irq, sun55i_msgbox_irq, 0,
+			       dev_name(dev), mbox);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to request irq\n");
 	mbox->irq = irq;
@@ -550,7 +561,8 @@ static int sun55i_msgbox_probe(struct platform_device *pdev)
 	 * is started.
 	 */
 	for (local_n = 0; local_n < SUN55I_NUM_ROUTES; local_n++) {
-		const struct sun55i_route *route = &sun55i_msgbox_routes[local_n];
+		const struct sun55i_route *route =
+			&sun55i_msgbox_routes[local_n];
 		struct sun55i_tx_irq *tx = &mbox->tx_irqs[local_n];
 
 		tx->mbox = mbox;
@@ -559,7 +571,8 @@ static int sun55i_msgbox_probe(struct platform_device *pdev)
 		if (tx->irq < 0)
 			return tx->irq;
 
-		tx->name = devm_kasprintf(dev, GFP_KERNEL, "%s-%s", dev_name(dev), route->name);
+		tx->name = devm_kasprintf(dev, GFP_KERNEL, "%s-%s",
+					  dev_name(dev), route->name);
 		if (!tx->name)
 			return -ENOMEM;
 	}
@@ -568,7 +581,8 @@ static int sun55i_msgbox_probe(struct platform_device *pdev)
 
 	ret = devm_mbox_controller_register(dev, &mbox->controller);
 	if (ret)
-		return dev_err_probe(dev, ret, "failed to register controller\n");
+		return dev_err_probe(dev, ret,
+				     "failed to register controller\n");
 
 	return 0;
 }

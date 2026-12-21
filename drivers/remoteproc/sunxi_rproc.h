@@ -41,8 +41,8 @@ struct sunxi_rproc_att {
 /* Configuration block: boot address register */
 #define SUN55I_E906_STA_ADD_REG		0x0204
 
-/* Remap register (R-PRCM 0x07010364), shared with the HiFi4 DSP: bit 1 is ours */
-#define SUNXI_REMAP_SRAMA3_2_BIT	BIT(1)	/* share SRAM A3_2 with the MCU */
+/* Remap register (R-PRCM 0x07010364), shared with the DSP: bit 1 is ours */
+#define SUNXI_REMAP_SRAMA3_2_BIT	BIT(1)	/* share SRAM A3_2 with MCU */
 
 #define SUNXI_RPROC_MAX_RMEM		3
 
@@ -59,7 +59,7 @@ struct sunxi_rproc_rmem {
 
 struct sunxi_rproc_cfg {
 	const char *name;
-	/* Core views come first: a host address maps to the first entry covering it */
+	/* Core views first: a host address uses the first entry covering it */
 	const struct sunxi_rproc_att *att;
 	size_t att_size;
 	u32 boot_reg_offset;
@@ -121,7 +121,8 @@ void sunxi_rproc_kick(struct rproc *rproc, int vqid);
 int sunxi_rproc_suspend(struct device *dev);
 int sunxi_rproc_resume(struct device *dev);
 void sunxi_rproc_mb_rx_callback(struct mbox_client *cl, void *data);
-void *sunxi_rproc_da_to_va(struct rproc *rproc, u64 da, size_t len, bool *is_iomem);
+void *sunxi_rproc_da_to_va(struct rproc *rproc, u64 da, size_t len,
+			   bool *is_iomem);
 #endif
 
 #endif /* _SUNXI_RPROC_H_ */

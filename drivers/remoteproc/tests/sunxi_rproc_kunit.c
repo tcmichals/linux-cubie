@@ -48,8 +48,8 @@
 #include "../sunxi_rproc.h"
 
 /*
- * Fake VA addresses — sentinel pointers used to verify base + offset arithmetic
- * without requiring real ioremap MMIO allocations.
+ * Fake VA addresses: sentinel pointers used to verify base + offset
+ * arithmetic without requiring real ioremap MMIO allocations.
  */
 #define FAKE_SRAM_PTR	((void *)0xA0000000UL)
 #define FAKE_SRAM1_PTR	((void *)0xB0000000UL)
@@ -92,17 +92,21 @@ static void *mock_mmio(void __iomem *addr, size_t len)
 	struct test_context *ctx = kunit_get_current_test()->priv;
 	void *p = (__force void *)addr;
 	void *bufs[][2] = {
-		{ ctx->mock_cfg_regs, ctx->mock_cfg_regs + ARRAY_SIZE(ctx->mock_cfg_regs) },
+		{ ctx->mock_cfg_regs,
+		  ctx->mock_cfg_regs + ARRAY_SIZE(ctx->mock_cfg_regs) },
 		{ &ctx->mock_remap_reg, &ctx->mock_remap_reg + 1 },
-		{ ctx->mock_sram_buf, ctx->mock_sram_buf + sizeof(ctx->mock_sram_buf) },
-		{ ctx->mock_sram1_buf, ctx->mock_sram1_buf + sizeof(ctx->mock_sram1_buf) },
+		{ ctx->mock_sram_buf,
+		  ctx->mock_sram_buf + sizeof(ctx->mock_sram_buf) },
+		{ ctx->mock_sram1_buf,
+		  ctx->mock_sram1_buf + sizeof(ctx->mock_sram1_buf) },
 	};
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(bufs); i++)
 		if (p >= bufs[i][0] && p + len <= bufs[i][1])
 			return p;
-	KUNIT_FAIL(kunit_get_current_test(), "MMIO access outside the mock buffers");
+	KUNIT_FAIL(kunit_get_current_test(),
+		   "MMIO access outside the mock buffers");
 	return NULL;
 }
 
@@ -155,14 +159,17 @@ static void mock_rproc_free(void *rproc)
 }
 
 /* A real rproc, for code that needs the core's state: freed after the test */
-static struct rproc *mock_real_rproc(struct kunit *test, struct test_context *ctx)
+static struct rproc *mock_real_rproc(struct kunit *test,
+				     struct test_context *ctx)
 {
 	struct rproc *rproc;
 
 	rproc = rproc_alloc(ctx->priv.dev, "sunxi-rproc-test", &sunxi_rproc_ops,
 			    NULL, sizeof(struct sunxi_rproc));
 	KUNIT_ASSERT_NOT_NULL(test, rproc);
-	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test, mock_rproc_free, rproc), 0);
+	KUNIT_ASSERT_EQ(test,
+			kunit_add_action_or_reset(test, mock_rproc_free, rproc),
+			0);
 	/* Runs first: what parse_fw() registered, if a test aborts */
 	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test, mock_rproc_cleanup, rproc), 0);
 	return rproc;
@@ -212,9 +219,9 @@ static void test_da_to_va_zero_length_returns_null(struct kunit *test)
 {
 	struct test_context *ctx = create_test_ctx(test);
 
-	KUNIT_EXPECT_NULL(test,
-			  sunxi_rproc_da_to_va(&ctx->rproc,
-					       SUN55I_E906_SRAM_SPACE0_DA, 0, NULL));
+	KUNIT_EXPECT_NULL(test, sunxi_rproc_da_to_va(&ctx->rproc,
+						     SUN55I_E906_SRAM_SPACE0_DA,
+						     0, NULL));
 }
 
 /* A crafted ELF segment must not wrap da + len past U64_MAX */
@@ -222,22 +229,30 @@ static void test_da_to_va_rejects_overflow(struct kunit *test)
 {
 	struct test_context *ctx = create_test_ctx(test);
 
-	KUNIT_EXPECT_NULL(test, sunxi_rproc_da_to_va(&ctx->rproc, U64_MAX - 0x10, 0x20, NULL));
-	KUNIT_EXPECT_NULL(test, sunxi_rproc_da_to_va(&ctx->rproc, U64_MAX, 1, NULL));
-	KUNIT_EXPECT_NULL(test, sunxi_rproc_da_to_va(&ctx->rproc, SUN55I_E906_SRAM_SPACE0_DA,
+	KUNIT_EXPECT_NULL(test,
+			  sunxi_rproc_da_to_va(&ctx->rproc, U64_MAX - 0x10,
+					       0x20, NULL));
+	KUNIT_EXPECT_NULL(test,
+			  sunxi_rproc_da_to_va(&ctx->rproc, U64_MAX, 1, NULL));
+	KUNIT_EXPECT_NULL(test, sunxi_rproc_da_to_va(&ctx->rproc,
+						     SUN55I_E906_SRAM_SPACE0_DA,
 						     (size_t)-1, NULL));
-	KUNIT_EXPECT_NULL(test, sunxi_rproc_da_to_va(&ctx->rproc, SUN55I_E906_SRAM_SPACE1_DA,
+	KUNIT_EXPECT_NULL(test, sunxi_rproc_da_to_va(&ctx->rproc,
+						     SUN55I_E906_SRAM_SPACE1_DA,
 						     (size_t)-16, NULL));
 }
 
 /* Each window is reached by its core address and by its host address */
-static void expect_window(struct kunit *test, struct test_context *ctx, u64 da, void *base)
+static void expect_window(struct kunit *test, struct test_context *ctx, u64 da,
+			  void *base)
 {
 	bool is_iomem = false;
 
 	KUNIT_EXPECT_PTR_EQ(test, sunxi_rproc_da_to_va(&ctx->rproc, da, 0x100, &is_iomem), base);
 	KUNIT_EXPECT_TRUE(test, is_iomem);
-	KUNIT_EXPECT_PTR_EQ(test, sunxi_rproc_da_to_va(&ctx->rproc, da + 0x1000, 0x100, NULL),
+	KUNIT_EXPECT_PTR_EQ(test,
+			    sunxi_rproc_da_to_va(&ctx->rproc, da + 0x1000,
+						 0x100, NULL),
 			    base + 0x1000);
 }
 
@@ -274,14 +289,18 @@ static void test_da_to_va_sram_bounds(struct kunit *test)
 
 	KUNIT_EXPECT_NULL(test,
 			  sunxi_rproc_da_to_va(rproc, SUN55I_E906_SRAM_SPACE0_DA - 1, 1, NULL));
-	KUNIT_EXPECT_PTR_EQ(test, sunxi_rproc_da_to_va(rproc, s0_end - 1, 1, NULL),
+	KUNIT_EXPECT_PTR_EQ(test,
+			    sunxi_rproc_da_to_va(rproc, s0_end - 1, 1, NULL),
 			    FAKE_SRAM_PTR + A527_SRAM_SIZE - 1);
-	KUNIT_EXPECT_NULL(test, sunxi_rproc_da_to_va(rproc, s0_end - 1, 2, NULL));
+	KUNIT_EXPECT_NULL(test,
+			  sunxi_rproc_da_to_va(rproc, s0_end - 1, 2, NULL));
 	KUNIT_EXPECT_PTR_EQ(test, sunxi_rproc_da_to_va(rproc, SUN55I_E906_SRAM_SPACE1_DA, 1, NULL),
 			    FAKE_SRAM1_PTR);
-	KUNIT_EXPECT_PTR_EQ(test, sunxi_rproc_da_to_va(rproc, s1_end - 1, 1, NULL),
+	KUNIT_EXPECT_PTR_EQ(test,
+			    sunxi_rproc_da_to_va(rproc, s1_end - 1, 1, NULL),
 			    FAKE_SRAM1_PTR + A527_SRAM1_SIZE - 1);
-	KUNIT_EXPECT_NULL(test, sunxi_rproc_da_to_va(rproc, s1_end - 1, 2, NULL));
+	KUNIT_EXPECT_NULL(test,
+			  sunxi_rproc_da_to_va(rproc, s1_end - 1, 2, NULL));
 	KUNIT_EXPECT_NULL(test, sunxi_rproc_da_to_va(rproc, s1_end, 1, NULL));
 }
 
@@ -300,7 +319,9 @@ static void test_da_to_va_rejects_non_sram(struct kunit *test)
 
 	for (i = 0; i < ARRAY_SIZE(not_sram); i++)
 		KUNIT_EXPECT_NULL_MSG(test,
-				      sunxi_rproc_da_to_va(&ctx->rproc, not_sram[i], 0x100, NULL),
+				      sunxi_rproc_da_to_va(&ctx->rproc,
+							   not_sram[i], 0x100,
+							   NULL),
 				      "da 0x%llx", not_sram[i]);
 }
 
@@ -313,13 +334,17 @@ static void test_da_to_va_unmapped_regions_return_null(struct kunit *test)
 
 	ctx->priv.sram0_va = NULL;
 	ctx->priv.sram1_va = NULL;
-	KUNIT_EXPECT_NULL(test, sunxi_rproc_da_to_va(rproc, da0, 0x100, &is_iomem));
+	KUNIT_EXPECT_NULL(test,
+			  sunxi_rproc_da_to_va(rproc, da0, 0x100, &is_iomem));
 	/* Nothing returned, so nothing reported about it either */
 	KUNIT_EXPECT_FALSE(test, is_iomem);
-	KUNIT_EXPECT_NULL(test, sunxi_rproc_da_to_va(rproc, A527_SRAM_PHYS, 0x100, NULL));
-	KUNIT_EXPECT_NULL(test,
-			  sunxi_rproc_da_to_va(rproc, SUN55I_E906_SRAM_SPACE1_DA, 0x100, NULL));
-	KUNIT_EXPECT_NULL(test, sunxi_rproc_da_to_va(rproc, A527_SRAM1_PHYS, 0x100, NULL));
+	KUNIT_EXPECT_NULL(test, sunxi_rproc_da_to_va(rproc, A527_SRAM_PHYS,
+						     0x100, NULL));
+	KUNIT_EXPECT_NULL(test, sunxi_rproc_da_to_va(rproc,
+						     SUN55I_E906_SRAM_SPACE1_DA,
+						     0x100, NULL));
+	KUNIT_EXPECT_NULL(test, sunxi_rproc_da_to_va(rproc, A527_SRAM1_PHYS,
+						     0x100, NULL));
 }
 
 /* ==================== da_to_va: DRAM & Trace ==================== */
@@ -347,22 +372,29 @@ static void test_rproc_da_to_va_dram_carveout(struct kunit *test)
 	void *va;
 
 	/* rproc->ops is not const: give the core a writable copy */
-	ctx->rproc.ops = kunit_kzalloc(test, sizeof(*ctx->rproc.ops), GFP_KERNEL);
+	ctx->rproc.ops =
+		kunit_kzalloc(test, sizeof(*ctx->rproc.ops), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, ctx->rproc.ops);
 	*ctx->rproc.ops = sunxi_rproc_ops;
-	add_dram_carveout(test, ctx, FAKE_DRAM_VA, A527_DRAM_PHYS, A527_DRAM_SIZE, "dram");
-	add_dram_carveout(test, ctx, FAKE_TRACE_VA, A527_TRACE_PHYS, A527_TRACE_SIZE, "trace");
+	add_dram_carveout(test, ctx, FAKE_DRAM_VA, A527_DRAM_PHYS,
+			  A527_DRAM_SIZE, "dram");
+	add_dram_carveout(test, ctx, FAKE_TRACE_VA, A527_TRACE_PHYS,
+			  A527_TRACE_SIZE, "trace");
 
 	/* The driver op leaves DRAM to the core */
-	KUNIT_EXPECT_NULL(test, sunxi_rproc_da_to_va(&ctx->rproc, A527_DRAM_PHYS, 0x100, NULL));
+	KUNIT_EXPECT_NULL(test,
+			  sunxi_rproc_da_to_va(&ctx->rproc, A527_DRAM_PHYS,
+					       0x100, NULL));
 
 	/* A firmware segment linked into DRAM */
-	va = rproc_da_to_va(&ctx->rproc, A527_DRAM_PHYS + 0x1000, 0x100, &is_iomem);
+	va = rproc_da_to_va(&ctx->rproc, A527_DRAM_PHYS + 0x1000, 0x100,
+			    &is_iomem);
 	KUNIT_EXPECT_PTR_EQ(test, va, FAKE_DRAM_VA + 0x1000);
 	KUNIT_EXPECT_FALSE(test, is_iomem);
 
 	/* Last byte of DRAM resolves; one byte beyond does not */
-	va = rproc_da_to_va(&ctx->rproc, A527_DRAM_PHYS + A527_DRAM_SIZE - 1, 1, NULL);
+	va = rproc_da_to_va(&ctx->rproc,
+			    A527_DRAM_PHYS + A527_DRAM_SIZE - 1, 1, NULL);
 	KUNIT_EXPECT_PTR_EQ(test, va, FAKE_DRAM_VA + A527_DRAM_SIZE - 1);
 	KUNIT_EXPECT_NULL(test, rproc_da_to_va(&ctx->rproc,
 					       A527_DRAM_PHYS + A527_DRAM_SIZE - 1, 2, NULL));
@@ -372,7 +404,8 @@ static void test_rproc_da_to_va_dram_carveout(struct kunit *test)
 	KUNIT_EXPECT_PTR_EQ(test, va, FAKE_TRACE_VA);
 
 	/* SRAM still goes through the driver's ATT */
-	va = rproc_da_to_va(&ctx->rproc, SUN55I_E906_SRAM_SPACE0_DA, 0x100, &is_iomem);
+	va = rproc_da_to_va(&ctx->rproc, SUN55I_E906_SRAM_SPACE0_DA, 0x100,
+			    &is_iomem);
 	KUNIT_EXPECT_PTR_EQ(test, va, FAKE_SRAM_PTR);
 	KUNIT_EXPECT_TRUE(test, is_iomem);
 }
@@ -406,7 +439,8 @@ static void test_start_bootaddr_programming(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, ret, 0);
 
 	/* Check that bootaddr was written to STA_ADD_REG (offset 0x204) */
-	KUNIT_EXPECT_EQ(test, ctx->mock_cfg_regs[SUN55I_E906_STA_ADD_REG / 4], 0x40014000U);
+	KUNIT_EXPECT_EQ(test, ctx->mock_cfg_regs[SUN55I_E906_STA_ADD_REG / 4],
+			0x40014000U);
 }
 
 static void test_start_rejects_bootaddr_overflow(struct kunit *test)
@@ -464,7 +498,7 @@ static void test_prepare_clears_sram(struct kunit *test)
 	ret = sunxi_rproc_prepare(&ctx->rproc);
 	KUNIT_EXPECT_EQ(test, ret, 0);
 
-	/* Both SRAM buffers must be cleanly zeroed to prevent stale data / ECC faults */
+	/* Both SRAMs must be zeroed: no stale data or ECC faults */
 	for (i = 0; i < sizeof(ctx->mock_sram_buf); i++)
 		KUNIT_EXPECT_EQ(test, ctx->mock_sram_buf[i], 0);
 
@@ -548,7 +582,7 @@ static void test_kick_payload_outlives_call(struct kunit *test)
 	sunxi_rproc_kick(&ctx->rproc, -1);
 	KUNIT_EXPECT_EQ(test, ctx->kick_count, 2);
 
-	/* A full mailbox queue: the kick is dropped with an error, not blocked */
+	/* Full mailbox queue: the kick is dropped with an error, not blocked */
 	chan->active_req = (void *)&ctx->kick_count;
 	for (i = 0; i < MBOX_TX_QUEUE_LEN; i++)
 		sunxi_rproc_kick(&ctx->rproc, i & 1);
@@ -573,7 +607,8 @@ static void test_kick_payload_outlives_call(struct kunit *test)
  */
 static void rx_work_probe_fn(struct work_struct *work)
 {
-	struct test_context *ctx = container_of(work, struct test_context, priv.vq_work);
+	struct test_context *ctx =
+		container_of(work, struct test_context, priv.vq_work);
 
 	ctx->nr_notified++;
 	ctx->notify_in_kworker = !!(current->flags & PF_WQ_WORKER);
@@ -583,7 +618,8 @@ static void test_rx_callback_defers_to_workqueue(struct kunit *test)
 {
 	struct test_context *ctx = create_test_ctx(test);
 
-	ctx->priv.workqueue = alloc_ordered_workqueue("sunxi-rproc-test", WQ_HIGHPRI);
+	ctx->priv.workqueue =
+		alloc_ordered_workqueue("sunxi-rproc-test", WQ_HIGHPRI);
 	KUNIT_ASSERT_NOT_NULL(test, ctx->priv.workqueue);
 	INIT_WORK(&ctx->priv.vq_work, rx_work_probe_fn);
 
@@ -611,9 +647,11 @@ static int mock_vq_notify(int id, void *ptr, void *data)
 	if (ctx->nr_notified < ARRAY_SIZE(ctx->notified))
 		ctx->notified[ctx->nr_notified] = id;
 	ctx->nr_notified++;
-	KUNIT_EXPECT_PTR_EQ(kunit_get_current_test(), data, (void *)ctx->vq_rproc);
+	KUNIT_EXPECT_PTR_EQ(kunit_get_current_test(), data,
+			    (void *)ctx->vq_rproc);
 	/* The work holds rproc->lock while it walks notifyids */
-	KUNIT_EXPECT_TRUE(kunit_get_current_test(), mutex_is_locked(&ctx->vq_rproc->lock));
+	KUNIT_EXPECT_TRUE(kunit_get_current_test(),
+			  mutex_is_locked(&ctx->vq_rproc->lock));
 	return 0;
 }
 
@@ -631,8 +669,10 @@ static void test_vq_work_notifies_every_vring(struct kunit *test)
 
 	kunit_activate_static_stub(test, sunxi_rproc_vq_notify, mock_vq_notify);
 	for (i = 0; i < ARRAY_SIZE(vring); i++)
-		KUNIT_ASSERT_EQ(test, idr_alloc(&rproc->notifyids, &vring[i], 0, 0,
-						GFP_KERNEL), i);
+		KUNIT_ASSERT_EQ(test,
+				idr_alloc(&rproc->notifyids, &vring[i], 0, 0,
+					  GFP_KERNEL),
+				i);
 
 	/* When offline, vq_work drops notifications */
 	rproc->state = RPROC_OFFLINE;
@@ -648,7 +688,7 @@ static void test_vq_work_notifies_every_vring(struct kunit *test)
 		KUNIT_EXPECT_EQ(test, ctx->notified[i], i);
 }
 
-/* ==================== prepare/start with real clocks and resets ==================== */
+/* ==================== Real clocks and resets ==================== */
 
 /*
  * Fake providers behind the real clock and reset frameworks: a reset
@@ -686,7 +726,8 @@ static void mock_log(struct mock_providers *mp, char op, unsigned long id)
 
 static int mock_rst_assert(struct reset_controller_dev *rcdev, unsigned long id)
 {
-	struct mock_providers *mp = container_of(rcdev, struct mock_providers, rcdev);
+	struct mock_providers *mp =
+		container_of(rcdev, struct mock_providers, rcdev);
 
 	if (mp->fail_rst & BIT(id))
 		return -EIO;
@@ -695,9 +736,11 @@ static int mock_rst_assert(struct reset_controller_dev *rcdev, unsigned long id)
 	return 0;
 }
 
-static int mock_rst_deassert(struct reset_controller_dev *rcdev, unsigned long id)
+static int mock_rst_deassert(struct reset_controller_dev *rcdev,
+			     unsigned long id)
 {
-	struct mock_providers *mp = container_of(rcdev, struct mock_providers, rcdev);
+	struct mock_providers *mp =
+		container_of(rcdev, struct mock_providers, rcdev);
 
 	if (mp->fail_rst & BIT(id))
 		return -EIO;
@@ -775,10 +818,12 @@ static struct device *mock_swnode_device(struct kunit *test, const char *name,
 	return dev;
 }
 
-static struct mock_providers *use_mock_providers(struct kunit *test, struct test_context *ctx)
+static struct mock_providers *use_mock_providers(struct kunit *test,
+						 struct test_context *ctx)
 {
 	static const char * const clk_names[NR_CLK] = { "bus", "sram", "core" };
-	struct mock_providers *mp = kunit_kzalloc(test, sizeof(*mp), GFP_KERNEL);
+	struct mock_providers *mp =
+		kunit_kzalloc(test, sizeof(*mp), GFP_KERNEL);
 	struct device *rst_dev, *dev;
 	struct clk *clks[NR_CLK];
 	int i;
@@ -787,17 +832,20 @@ static struct mock_providers *use_mock_providers(struct kunit *test, struct test
 	use_mmio_mocks(ctx);
 
 	/* The reset controller; every line starts asserted */
-	rst_dev = mock_swnode_device(test, "sunxi-rproc-test-rcdev", &mock_rst_node);
+	rst_dev = mock_swnode_device(test, "sunxi-rproc-test-rcdev",
+				     &mock_rst_node);
 	mp->rcdev.ops = &mock_rst_ops;
 	mp->rcdev.owner = THIS_MODULE;
 	mp->rcdev.dev = rst_dev;
 	mp->rcdev.nr_resets = NR_RST;
 	for (i = 0; i < NR_RST; i++)
 		mp->asserted[i] = true;
-	KUNIT_ASSERT_EQ(test, devm_reset_controller_register(rst_dev, &mp->rcdev), 0);
+	KUNIT_ASSERT_EQ(test,
+			devm_reset_controller_register(rst_dev, &mp->rcdev), 0);
 
 	/* The remote processor device, with runtime PM like probe() sets up */
-	dev = mock_swnode_device(test, "sunxi-rproc-test-dev", &mock_rproc_node);
+	dev = mock_swnode_device(test, "sunxi-rproc-test-dev",
+				 &mock_rproc_node);
 	pm_runtime_no_callbacks(dev);
 	KUNIT_ASSERT_EQ(test, devm_pm_runtime_enable(dev), 0);
 	ctx->priv.dev = dev;
@@ -827,7 +875,8 @@ static struct mock_providers *use_mock_providers(struct kunit *test, struct test
 		mp->clk[i].mp = mp;
 		mp->clk[i].hw.init = &init;
 		KUNIT_ASSERT_EQ(test, clk_hw_register_kunit(test, NULL, &mp->clk[i].hw), 0);
-		clks[i] = clk_hw_get_clk_kunit(test, &mp->clk[i].hw, clk_names[i]);
+		clks[i] = clk_hw_get_clk_kunit(test, &mp->clk[i].hw,
+					       clk_names[i]);
 		KUNIT_ASSERT_NOT_ERR_OR_NULL(test, clks[i]);
 	}
 	ctx->priv.clk_bus = clks[CLK_BUS];
@@ -837,7 +886,7 @@ static struct mock_providers *use_mock_providers(struct kunit *test, struct test
 	return mp;
 }
 
-/* Everything as before prepare(): resets asserted, clocks off, no PM reference */
+/* As before prepare(): resets asserted, clocks off, no PM reference */
 static void expect_powered_off(struct kunit *test, struct test_context *ctx,
 			       struct mock_providers *mp, bool core_held)
 {
@@ -848,8 +897,10 @@ static void expect_powered_off(struct kunit *test, struct test_context *ctx,
 	KUNIT_EXPECT_TRUE(test, mp->asserted[RST_DEBUG]);
 	KUNIT_EXPECT_EQ(test, mp->asserted[RST_CORE], core_held);
 	for (i = 0; i < NR_CLK; i++)
-		KUNIT_EXPECT_FALSE_MSG(test, clk_hw_is_prepared(&mp->clk[i].hw), "clock %d", i);
-	KUNIT_EXPECT_EQ(test, atomic_read(&ctx->priv.dev->power.usage_count), 0);
+		KUNIT_EXPECT_FALSE_MSG(test, clk_hw_is_prepared(&mp->clk[i].hw),
+				       "clock %d", i);
+	KUNIT_EXPECT_EQ(test,
+			atomic_read(&ctx->priv.dev->power.usage_count), 0);
 }
 
 static void test_prepare_unprepare_order(struct kunit *test)
@@ -858,13 +909,14 @@ static void test_prepare_unprepare_order(struct kunit *test)
 	struct mock_providers *mp = use_mock_providers(test, ctx);
 	int i;
 
-	/* The core is held first, then cfg, SRAM and debug are released, then the clocks */
+	/* Core held first, then cfg, SRAM and debug released, then clocks */
 	KUNIT_ASSERT_EQ(test, sunxi_rproc_prepare(&ctx->rproc), 0);
 	KUNIT_EXPECT_STREQ(test, mp->log, "A1D0D2D3C0C1C2");
 	KUNIT_EXPECT_TRUE(test, mp->asserted[RST_CORE]);
 	for (i = 0; i < NR_CLK; i++)
 		KUNIT_EXPECT_TRUE(test, clk_hw_is_prepared(&mp->clk[i].hw));
-	KUNIT_EXPECT_EQ(test, atomic_read(&ctx->priv.dev->power.usage_count), 1);
+	KUNIT_EXPECT_EQ(test,
+			atomic_read(&ctx->priv.dev->power.usage_count), 1);
 
 	/* start() releases the core; stop() holds it again */
 	ctx->rproc.bootaddr = SUN55I_E906_SRAM_SPACE0_DA;
@@ -887,7 +939,8 @@ struct prepare_fail_case {
 	const char *step;
 	int rst;	/* reset line that fails, or -1 */
 	int clk;	/* clock that fails, or -1 */
-	const char *log;	/* what prepare() did and undid, see mock_log() */
+	/* What prepare() did and undid, see mock_log() */
+	const char *log;
 };
 
 static const struct prepare_fail_case prepare_fail_cases[] = {
@@ -1037,7 +1090,8 @@ static void mock_elf_init(struct mock_elf *elf, bool with_table, u32 ver)
 	memset(elf, 0, sizeof(*elf));
 	memcpy(elf->ehdr.e_ident, ELFMAG, SELFMAG);
 	elf->ehdr.e_ident[EI_CLASS] = ELFCLASS32;
-	elf->ehdr.e_ident[EI_DATA] = IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) ? ELFDATA2MSB : ELFDATA2LSB;
+	elf->ehdr.e_ident[EI_DATA] =
+		IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) ? ELFDATA2MSB : ELFDATA2LSB;
 	elf->ehdr.e_machine = EM_RISCV;
 	/* One program header, so the core's sanity check accepts the file */
 	elf->ehdr.e_phoff = offsetof(struct mock_elf, shdr);
@@ -1071,15 +1125,18 @@ static void test_sanity_check_machine(struct kunit *test)
 	fw.data = (const u8 *)elf;
 
 	mock_elf_init(elf, false, 1);
-	KUNIT_EXPECT_EQ(test, sunxi_rproc_ops.sanity_check(&ctx->rproc, &fw), 0);
+	KUNIT_EXPECT_EQ(test,
+			sunxi_rproc_ops.sanity_check(&ctx->rproc, &fw), 0);
 
 	elf->ehdr.e_machine = EM_ARM;
-	KUNIT_EXPECT_EQ(test, sunxi_rproc_ops.sanity_check(&ctx->rproc, &fw), -EINVAL);
+	KUNIT_EXPECT_EQ(test, sunxi_rproc_ops.sanity_check(&ctx->rproc, &fw),
+			-EINVAL);
 
 	/* What the core itself rejects stays rejected */
 	mock_elf_init(elf, false, 1);
 	elf->ehdr.e_ident[EI_MAG0] = 0;
-	KUNIT_EXPECT_EQ(test, sunxi_rproc_ops.sanity_check(&ctx->rproc, &fw), -EINVAL);
+	KUNIT_EXPECT_EQ(test, sunxi_rproc_ops.sanity_check(&ctx->rproc, &fw),
+			-EINVAL);
 }
 
 static void test_parse_fw_resource_table(struct kunit *test)
@@ -1139,7 +1196,8 @@ static void test_parse_fw_registers_memory(struct kunit *test)
 	rproc->priv = &ctx->priv;
 	ctx->priv.rproc = rproc;
 	ctx->priv.num_rmem = 2;
-	ctx->priv.rmem[0].name = "vram";	/* a pool on SRAM: already dumped */
+	/* A pool on SRAM: already dumped */
+	ctx->priv.rmem[0].name = "vram";
 	ctx->priv.rmem[0].va = FAKE_SRAM1_PTR;
 	ctx->priv.rmem[0].phys = A527_SRAM1_PHYS;
 	ctx->priv.rmem[0].size = 0x1000;
@@ -1155,9 +1213,12 @@ static void test_parse_fw_registers_memory(struct kunit *test)
 		n = 0;
 		list_for_each_entry(mem, &rproc->carveouts, node) {
 			KUNIT_ASSERT_LT(test, n, 2);
-			KUNIT_EXPECT_STREQ(test, mem->name, ctx->priv.rmem[n].name);
-			KUNIT_EXPECT_EQ(test, mem->da, (u32)ctx->priv.rmem[n].phys);
-			KUNIT_EXPECT_EQ(test, mem->is_iomem, ctx->priv.rmem[n].is_iomem);
+			KUNIT_EXPECT_STREQ(test, mem->name,
+					   ctx->priv.rmem[n].name);
+			KUNIT_EXPECT_EQ(test, mem->da,
+					(u32)ctx->priv.rmem[n].phys);
+			KUNIT_EXPECT_EQ(test, mem->is_iomem,
+					ctx->priv.rmem[n].is_iomem);
 			n++;
 		}
 		KUNIT_EXPECT_EQ_MSG(test, n, 2, "boot %d", boot);
@@ -1165,11 +1226,14 @@ static void test_parse_fw_registers_memory(struct kunit *test)
 		n = 0;
 		list_for_each_entry(seg, &rproc->dump_segments, node) {
 			KUNIT_ASSERT_LT(test, n, (int)ARRAY_SIZE(want));
-			KUNIT_EXPECT_EQ_MSG(test, seg->da, want[n].da, "segment %d", n);
-			KUNIT_EXPECT_EQ_MSG(test, seg->size, want[n].size, "segment %d", n);
+			KUNIT_EXPECT_EQ_MSG(test, seg->da, want[n].da,
+					    "segment %d", n);
+			KUNIT_EXPECT_EQ_MSG(test, seg->size, want[n].size,
+					    "segment %d", n);
 			n++;
 		}
-		KUNIT_EXPECT_EQ_MSG(test, n, (int)ARRAY_SIZE(want), "boot %d", boot);
+		KUNIT_EXPECT_EQ_MSG(test, n, (int)ARRAY_SIZE(want),
+				    "boot %d", boot);
 
 		/* The core's cleanup after a run */
 		rproc_resource_cleanup(rproc);

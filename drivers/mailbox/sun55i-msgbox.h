@@ -72,7 +72,7 @@ struct sun55i_msgbox {
 	struct sun55i_tx_irq tx_irqs[SUN55I_NUM_ROUTES];
 	/* Channels whose startup() holds their route's TX-done line */
 	unsigned long tx_irq_held;
-	/* Serialises tx_irqs[].users and the matching request_irq()/free_irq() */
+	/* Serialises tx_irqs[].users and its request_irq()/free_irq() */
 	struct mutex tx_irq_lock;
 	/* Channels shutting down: send_data() refuses and never arms */
 	unsigned long shutting_down;
