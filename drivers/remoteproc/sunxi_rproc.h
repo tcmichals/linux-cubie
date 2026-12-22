@@ -70,7 +70,7 @@ struct sunxi_rproc_rmem {
 };
 
 /* Peripherals the firmware drives; Linux only holds their clocks and resets */
-#define SUNXI_RPROC_NUM_PERIPH_CLKS	6
+#define SUNXI_RPROC_NUM_PERIPH_CLKS	7
 #define SUNXI_RPROC_NUM_PERIPH_RSTS	4
 
 struct sunxi_rproc_cfg {
