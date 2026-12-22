@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Allwinner A523 CSI capture backend
+ *
+ * Base A523 CSIC backend: Nick Sl (github.com/nickslkr/orangepi-4a-imx219)
+ * A733 dual-BK/VIPP, ISP 602 bridge and DMA recovery extensions: Tim Michals
  */
 
 #include <linux/atomic.h>

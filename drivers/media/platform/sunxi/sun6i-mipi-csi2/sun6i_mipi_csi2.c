@@ -2,6 +2,7 @@
 /*
  * Copyright 2020-2022 Bootlin
  * Author: Paul Kocialkowski <paul.kocialkowski@bootlin.com>
+ * A523 combo-port base support: Nick Sl (github.com/nickslkr/orangepi-4a-imx219)
  */
 
 #include <linux/bitfield.h>

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Allwinner A523 MIPI CSI-2 receiver D-PHY
+ *
+ * Base A523 driver: Nick Sl (github.com/nickslkr/orangepi-4a-imx219)
+ * A733 4-lane, deskew, settle and shared combo-top extensions: Tim Michals
  */
 
 #include <linux/bitfield.h>
