@@ -179,6 +179,21 @@ int sunxi_rproc_prepare(struct rproc *rproc)
 		goto err_disable_sram_clk;
 	}
 
+	/* Peripherals that belong to the firmware */
+	ret = reset_control_bulk_deassert(ARRAY_SIZE(priv->periph_rsts),
+					  priv->periph_rsts);
+	if (ret) {
+		dev_err(priv->dev, "failed to deassert peripheral resets: %d\n", ret);
+		goto err_disable_core_clk;
+	}
+
+	ret = clk_bulk_prepare_enable(ARRAY_SIZE(priv->periph_clks),
+				      priv->periph_clks);
+	if (ret) {
+		dev_err(priv->dev, "failed to enable peripheral clocks: %d\n", ret);
+		goto err_assert_periph;
+	}
+
 	/* 4. Switch SRAM A3_2 (SRAM space 1) to the RISC-V core: REMAP bit 1 */
 	if (priv->remap_va) {
 		remap_val = readl(priv->remap_va) | SUNXI_REMAP_SRAMA3_2_BIT;
@@ -200,6 +215,10 @@ int sunxi_rproc_prepare(struct rproc *rproc)
 
 	return 0;
 
+err_assert_periph:
+	reset_control_bulk_assert(ARRAY_SIZE(priv->periph_rsts), priv->periph_rsts);
+err_disable_core_clk:
+	clk_disable_unprepare(priv->clk_core);
 err_disable_sram_clk:
 	if (priv->clk_sram)
 		clk_disable_unprepare(priv->clk_sram);
@@ -231,6 +250,9 @@ int sunxi_rproc_unprepare(struct rproc *rproc)
 		writel(readl(priv->remap_va) & ~SUNXI_REMAP_SRAMA3_2_BIT, priv->remap_va);
 		readl(priv->remap_va);
 	}
+
+	clk_bulk_disable_unprepare(ARRAY_SIZE(priv->periph_clks), priv->periph_clks);
+	reset_control_bulk_assert(ARRAY_SIZE(priv->periph_rsts), priv->periph_rsts);
 
 	clk_disable_unprepare(priv->clk_core);
 	if (priv->clk_sram)
@@ -525,6 +547,40 @@ static void sunxi_rproc_free_mbox(struct sunxi_rproc *priv)
 	cancel_work_sync(&priv->vq_work);
 }
 
+static const char * const sunxi_rproc_periph_clks[SUNXI_RPROC_NUM_PERIPH_CLKS] = {
+	"r-spi-bus", "r-spi", "spi2-bus", "spi2", "uart4",
+};
+
+static const char * const sunxi_rproc_periph_rsts[SUNXI_RPROC_NUM_PERIPH_RSTS] = {
+	"r-spi", "spi2", "uart4",
+};
+
+/* All optional: a board lists only the peripherals its firmware uses */
+static int sunxi_rproc_get_periphs(struct sunxi_rproc *priv)
+{
+	struct device *dev = priv->dev;
+	unsigned int i;
+	int ret;
+
+	for (i = 0; i < ARRAY_SIZE(priv->periph_clks); i++)
+		priv->periph_clks[i].id = sunxi_rproc_periph_clks[i];
+
+	ret = devm_clk_bulk_get_optional(dev, ARRAY_SIZE(priv->periph_clks),
+					 priv->periph_clks);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to get peripheral clocks\n");
+
+	for (i = 0; i < ARRAY_SIZE(priv->periph_rsts); i++)
+		priv->periph_rsts[i].id = sunxi_rproc_periph_rsts[i];
+
+	ret = devm_reset_control_bulk_get_optional_exclusive(dev, ARRAY_SIZE(priv->periph_rsts),
+							     priv->periph_rsts);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to get peripheral resets\n");
+
+	return 0;
+}
+
 static int sunxi_rproc_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -595,6 +651,10 @@ static int sunxi_rproc_probe(struct platform_device *pdev)
 	if (IS_ERR(priv->rst_debug))
 		return dev_err_probe(dev, PTR_ERR(priv->rst_debug),
 				     "failed to get 'debug' reset\n");
+
+	ret = sunxi_rproc_get_periphs(priv);
+	if (ret)
+		return ret;
 
 	/* 3. Memory Windows (TCM, SRAM, CFG) */
 	ret = sunxi_rproc_register_mem(pdev, rproc);

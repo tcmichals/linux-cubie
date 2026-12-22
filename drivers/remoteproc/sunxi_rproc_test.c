@@ -6,13 +6,15 @@
  *  - da_to_va() translation of both SRAM windows, their bounds, overflow
  *    and zero-length handling, and that DRAM is left to the core carveouts
  *  - start(): STA_ADD programming and bootaddr validation
- *  - prepare()/unprepare(): remap bit, SRAM clearing, carveout re-registration
+ *  - prepare()/unprepare(): remap bit, SRAM clearing, carveout re-registration,
+ *    clocks held for the firmware's peripherals
  *  - kick(): one immutable payload per vring, valid while queued
  *  - mailbox rx callback deferring vring processing to the workqueue
  *
  * Copyright (C) 2026 Tim Michals <tcmichals@gmail.com>
  */
 
+#include <linux/clk-provider.h>
 #include <kunit/device.h>
 #include <kunit/test.h>
 #include <linux/io.h>
@@ -342,6 +344,74 @@ static void test_prepare_and_unprepare_remap(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, readl(ctx->priv.remap_va), SUNXI_REMAP_MCU_RAM_BIT);
 }
 
+/* Clock that counts its enables, and fails to enable when told to */
+struct test_clk {
+	struct clk_hw hw;
+	int enabled;
+	int err;
+};
+
+static int test_clk_prepare(struct clk_hw *hw)
+{
+	struct test_clk *tc = container_of(hw, struct test_clk, hw);
+
+	if (tc->err)
+		return tc->err;
+	tc->enabled++;
+	return 0;
+}
+
+static void test_clk_unprepare(struct clk_hw *hw)
+{
+	container_of(hw, struct test_clk, hw)->enabled--;
+}
+
+static const struct clk_ops test_clk_ops = {
+	.prepare = test_clk_prepare,
+	.unprepare = test_clk_unprepare,
+};
+
+static struct test_clk *add_test_clk(struct kunit *test, struct device *dev,
+				     const char *name, struct clk **clk)
+{
+	struct clk_init_data init = { .name = name, .ops = &test_clk_ops };
+	struct test_clk *tc = kunit_kzalloc(test, sizeof(*tc), GFP_KERNEL);
+
+	KUNIT_ASSERT_NOT_NULL(test, tc);
+	tc->hw.init = &init;
+	KUNIT_ASSERT_EQ(test, devm_clk_hw_register(dev, &tc->hw), 0);
+	*clk = devm_clk_hw_get_clk(dev, &tc->hw, name);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, *clk);
+	return tc;
+}
+
+/* The firmware's peripheral clocks run from prepare() to unprepare() */
+static void test_prepare_holds_periph_clks(struct kunit *test)
+{
+	struct test_context *ctx = create_test_ctx(test);
+	struct sunxi_rproc *priv = &ctx->priv;
+	struct test_clk *core, *first, *last;
+	unsigned int n = ARRAY_SIZE(priv->periph_clks) - 1;
+
+	use_mmio_mocks(ctx);
+	core = add_test_clk(test, priv->dev, "t-core", &priv->clk_core);
+	first = add_test_clk(test, priv->dev, "t-first", &priv->periph_clks[0].clk);
+	last = add_test_clk(test, priv->dev, "t-last", &priv->periph_clks[n].clk);
+
+	KUNIT_ASSERT_EQ(test, sunxi_rproc_prepare(&ctx->rproc), 0);
+	KUNIT_EXPECT_EQ(test, first->enabled, 1);
+	KUNIT_EXPECT_EQ(test, last->enabled, 1);
+	KUNIT_EXPECT_EQ(test, sunxi_rproc_unprepare(&ctx->rproc), 0);
+	KUNIT_EXPECT_EQ(test, first->enabled, 0);
+	KUNIT_EXPECT_EQ(test, last->enabled, 0);
+
+	/* One failing clock: prepare() fails and leaves nothing on */
+	last->err = -EIO;
+	KUNIT_EXPECT_EQ(test, sunxi_rproc_prepare(&ctx->rproc), -EIO);
+	KUNIT_EXPECT_EQ(test, core->enabled, 0);
+	KUNIT_EXPECT_EQ(test, first->enabled, 0);
+}
+
 static void test_prepare_clears_sram(struct kunit *test)
 {
 	struct test_context *ctx = create_test_ctx(test);
@@ -525,6 +595,7 @@ static struct kunit_case sunxi_rproc_test_cases[] = {
 	KUNIT_CASE(test_start_rejects_bootaddr_overflow),
 	/* Lifecycle: prepare and unprepare */
 	KUNIT_CASE(test_prepare_and_unprepare_remap),
+	KUNIT_CASE(test_prepare_holds_periph_clks),
 	KUNIT_CASE(test_prepare_clears_sram),
 	KUNIT_CASE(test_prepare_carveout_lifecycle),
 	/* kick and mailbox rx callback */

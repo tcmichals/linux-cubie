@@ -69,6 +69,10 @@ struct sunxi_rproc_rmem {
 	bool is_iomem;
 };
 
+/* Peripherals the firmware drives; Linux only holds their clocks and resets */
+#define SUNXI_RPROC_NUM_PERIPH_CLKS	5
+#define SUNXI_RPROC_NUM_PERIPH_RSTS	3
+
 struct sunxi_rproc_cfg {
 	const char *name;
 	const struct sunxi_rproc_att *att;
@@ -89,6 +93,8 @@ struct sunxi_rproc {
 	struct reset_control *rst_core;
 	struct reset_control *rst_sram;
 	struct reset_control *rst_debug;
+	struct clk_bulk_data periph_clks[SUNXI_RPROC_NUM_PERIPH_CLKS];
+	struct reset_control_bulk_data periph_rsts[SUNXI_RPROC_NUM_PERIPH_RSTS];
 
 	/* Hardware Memory Windows (Dedicated SRAM, Switchable SRAM, Remap) */
 	void __iomem *cfg_va;
