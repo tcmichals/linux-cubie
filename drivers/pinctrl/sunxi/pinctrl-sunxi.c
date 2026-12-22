@@ -1090,6 +1090,27 @@ static int sunxi_pinctrl_gpio_to_irq(struct gpio_chip *chip, unsigned offset)
 	return irq_find_mapping(pctl->domain, irqnum);
 }
 
+/*
+ * The bank interrupt is on only while Linux uses a pin of that bank. A
+ * coprocessor may own the others: handle_edge_irq() acks and masks an edge
+ * nobody requested, which would take it away from the coprocessor.
+ */
+static void sunxi_pinctrl_irq_bank_get(struct sunxi_pinctrl *pctl, u8 bank)
+{
+	guard(raw_spinlock_irqsave)(&pctl->lock);
+
+	if (!pctl->irq_users[bank]++)
+		enable_irq(pctl->irq[bank]);
+}
+
+static void sunxi_pinctrl_irq_bank_put(struct sunxi_pinctrl *pctl, u8 bank)
+{
+	guard(raw_spinlock_irqsave)(&pctl->lock);
+
+	if (!--pctl->irq_users[bank])
+		disable_irq_nosync(pctl->irq[bank]);
+}
+
 static int sunxi_pinctrl_irq_request_resources(struct irq_data *d)
 {
 	struct sunxi_pinctrl *pctl = irq_data_get_irq_chip_data(d);
@@ -1128,6 +1149,8 @@ static int sunxi_pinctrl_irq_request_resources(struct irq_data *d)
 	/* Change muxing to INT mode */
 	sunxi_pmx_set(pctl->pctl_dev, pctl->irq_array[d->hwirq], func->muxval);
 
+	sunxi_pinctrl_irq_bank_get(pctl, d->hwirq / IRQ_PER_BANK);
+
 	return 0;
 }
 
@@ -1135,6 +1158,7 @@ static void sunxi_pinctrl_irq_release_resources(struct irq_data *d)
 {
 	struct sunxi_pinctrl *pctl = irq_data_get_irq_chip_data(d);
 
+	sunxi_pinctrl_irq_bank_put(pctl, d->hwirq / IRQ_PER_BANK);
 	gpiochip_unlock_as_irq(pctl->chip,
 			      pctl->irq_array[d->hwirq] - pctl->desc->pin_base);
 }
@@ -1721,6 +1745,13 @@ int sunxi_pinctrl_init_with_flags(struct platform_device *pdev,
 		goto gpiochip_error;
 	}
 
+	pctl->irq_users = devm_kcalloc(&pdev->dev, pctl->desc->irq_banks,
+				       sizeof(*pctl->irq_users), GFP_KERNEL);
+	if (!pctl->irq_users) {
+		ret = -ENOMEM;
+		goto gpiochip_error;
+	}
+
 	for (i = 0; i < pctl->desc->irq_banks; i++) {
 		pctl->irq[i] = platform_get_irq(pdev, i);
 		if (pctl->irq[i] < 0) {
@@ -1759,6 +1790,10 @@ int sunxi_pinctrl_init_with_flags(struct platform_device *pdev,
 		irq_set_chained_handler_and_data(pctl->irq[i],
 						 sunxi_pinctrl_irq_handler,
 						 pctl);
+
+		/* Unlazy: a chained handler does not check for a disabled IRQ */
+		irq_set_status_flags(pctl->irq[i], IRQ_DISABLE_UNLAZY);
+		disable_irq(pctl->irq[i]);
 	}
 
 	sunxi_pinctrl_setup_debounce(pctl, node);
