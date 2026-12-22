@@ -548,11 +548,11 @@ static void sunxi_rproc_free_mbox(struct sunxi_rproc *priv)
 }
 
 static const char * const sunxi_rproc_periph_clks[SUNXI_RPROC_NUM_PERIPH_CLKS] = {
-	"r-spi-bus", "r-spi", "spi2-bus", "spi2", "uart4",
+	"r-spi-bus", "r-spi", "spi2-bus", "spi2", "uart4", "twi7",
 };
 
 static const char * const sunxi_rproc_periph_rsts[SUNXI_RPROC_NUM_PERIPH_RSTS] = {
-	"r-spi", "spi2", "uart4",
+	"r-spi", "spi2", "uart4", "twi7",
 };
 
 /* All optional: a board lists only the peripherals its firmware uses */
