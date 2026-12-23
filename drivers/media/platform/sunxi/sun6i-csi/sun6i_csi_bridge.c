@@ -156,7 +156,7 @@ sun6i_csi_bridge_format_find(u32 mbus_code)
 
 /* Bridge */
 
-static void sun6i_csi_bridge_irq_enable(struct sun6i_csi_device *csi_dev)
+void sun6i_csi_bridge_irq_enable(struct sun6i_csi_device *csi_dev)
 {
 	struct regmap *regmap = csi_dev->regmap;
 
@@ -170,14 +170,14 @@ static void sun6i_csi_bridge_irq_enable(struct sun6i_csi_device *csi_dev)
 		     SUN6I_CSI_CH_INT_EN_CD);
 }
 
-static void sun6i_csi_bridge_irq_disable(struct sun6i_csi_device *csi_dev)
+void sun6i_csi_bridge_irq_disable(struct sun6i_csi_device *csi_dev)
 {
 	struct regmap *regmap = csi_dev->regmap;
 
 	regmap_write(regmap, SUN6I_CSI_CH_INT_EN_REG, 0);
 }
 
-static void sun6i_csi_bridge_irq_clear(struct sun6i_csi_device *csi_dev)
+void sun6i_csi_bridge_irq_clear(struct sun6i_csi_device *csi_dev)
 {
 	struct regmap *regmap = csi_dev->regmap;
 
@@ -186,7 +186,7 @@ static void sun6i_csi_bridge_irq_clear(struct sun6i_csi_device *csi_dev)
 		     SUN6I_CSI_CH_INT_STA_CLEAR);
 }
 
-static void sun6i_csi_bridge_enable(struct sun6i_csi_device *csi_dev)
+void sun6i_csi_bridge_enable(struct sun6i_csi_device *csi_dev)
 {
 	struct regmap *regmap = csi_dev->regmap;
 
@@ -197,7 +197,7 @@ static void sun6i_csi_bridge_enable(struct sun6i_csi_device *csi_dev)
 			   SUN6I_CSI_CAP_VCAP_ON);
 }
 
-static void sun6i_csi_bridge_disable(struct sun6i_csi_device *csi_dev)
+void sun6i_csi_bridge_disable(struct sun6i_csi_device *csi_dev)
 {
 	struct regmap *regmap = csi_dev->regmap;
 
@@ -369,9 +369,9 @@ sun6i_csi_bridge_configure_format(struct sun6i_csi_device *csi_dev,
 	regmap_write(regmap, SUN6I_CSI_CH_CFG_REG, value);
 }
 
-static void sun6i_csi_bridge_configure(struct sun6i_csi_device *csi_dev,
-				       struct sun6i_csi_bridge_source *source,
-				       const struct v4l2_mbus_framefmt *mbus_format)
+void sun6i_csi_bridge_configure(struct sun6i_csi_device *csi_dev,
+				struct sun6i_csi_bridge_source *source,
+				const struct v4l2_mbus_framefmt *mbus_format)
 {
 	struct sun6i_csi_bridge *bridge = &csi_dev->bridge;
 
@@ -388,6 +388,7 @@ static void sun6i_csi_bridge_configure(struct sun6i_csi_device *csi_dev,
 static int sun6i_csi_bridge_s_stream(struct v4l2_subdev *subdev, int on)
 {
 	struct sun6i_csi_device *csi_dev = v4l2_get_subdevdata(subdev);
+	const struct sun6i_csi_hw_ops *ops = csi_dev->variant->hw_ops;
 	struct sun6i_csi_bridge *bridge = &csi_dev->bridge;
 	struct media_pad *local_pad = &bridge->pads[SUN6I_CSI_BRIDGE_PAD_SINK];
 	bool capture_streaming = csi_dev->capture.state.streaming;
@@ -433,16 +434,16 @@ static int sun6i_csi_bridge_s_stream(struct v4l2_subdev *subdev, int on)
 
 	/* Clear */
 
-	sun6i_csi_bridge_irq_clear(csi_dev);
+	ops->irq_clear(csi_dev);
 
 	/* Configure */
 
 	mbus_format = v4l2_subdev_state_get_format(state,
 						   SUN6I_CSI_BRIDGE_PAD_SINK);
-	sun6i_csi_bridge_configure(csi_dev, source, mbus_format);
+	ops->bridge_configure(csi_dev, source, mbus_format);
 
 	if (capture_streaming)
-		sun6i_csi_capture_configure(csi_dev);
+		ops->capture_configure(csi_dev);
 
 	/* State Update */
 
@@ -452,9 +453,9 @@ static int sun6i_csi_bridge_s_stream(struct v4l2_subdev *subdev, int on)
 	/* Enable */
 
 	if (capture_streaming)
-		sun6i_csi_bridge_irq_enable(csi_dev);
+		ops->irq_enable(csi_dev);
 
-	sun6i_csi_bridge_enable(csi_dev);
+	ops->bridge_enable(csi_dev);
 
 	ret = v4l2_subdev_call(source_subdev, video, s_stream, 1);
 	if (ret && ret != -ENOIOCTLCMD)
@@ -465,9 +466,9 @@ static int sun6i_csi_bridge_s_stream(struct v4l2_subdev *subdev, int on)
 
 disable:
 	if (capture_streaming)
-		sun6i_csi_bridge_irq_disable(csi_dev);
+		ops->irq_disable(csi_dev);
 
-	sun6i_csi_bridge_disable(csi_dev);
+	ops->bridge_disable(csi_dev);
 
 	pm_runtime_put(dev);
 
