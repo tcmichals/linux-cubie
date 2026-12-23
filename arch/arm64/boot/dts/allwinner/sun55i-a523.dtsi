@@ -147,6 +147,23 @@
 			#interrupt-cells = <3>;
 
 			/omit-if-no-ref/
+			csi_mclk2_pin: csi-mclk2-pin {
+				pins = "PE15";
+				function = "mcsi2";
+				allwinner,pinmux = <2>;
+				drive-strength = <20>;
+			};
+
+			/omit-if-no-ref/
+			i2c0_ph_pins: i2c0-ph-pins {
+				pins = "PH0", "PH1";
+				function = "twi0";
+				allwinner,pinmux = <2>;
+				drive-strength = <40>;
+				bias-pull-up;
+			};
+
+			/omit-if-no-ref/
 			i2s2_pi_pins: i2s2-pi-pins {
 				pins = "PI2", "PI3", "PI4", "PI5";
 				allwinner,pinmux = <5>;
@@ -166,6 +183,15 @@
 				pins = "PH19";
 				function = "ledc";
 				allwinner,pinmux = <5>;
+			};
+
+			/omit-if-no-ref/
+			mipi2_2lane_pins: mipi2-2lane-pins {
+				pins = "PK12", "PK13", "PK14",
+				       "PK15", "PK16", "PK17";
+				function = "mcsic";
+				allwinner,pinmux = <2>;
+				drive-strength = <10>;
 			};
 
 			mmc0_pins: mmc0-pins {
