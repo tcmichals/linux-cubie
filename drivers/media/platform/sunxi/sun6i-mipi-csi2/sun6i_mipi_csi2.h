@@ -32,6 +32,8 @@ struct sun6i_mipi_csi2_variant {
 	bool		has_bus_clock;
 	bool		has_mod_clock;
 	bool		has_reset;
+	bool		source_stream_last;
+	bool		phy_before_controller;
 };
 
 struct sun6i_mipi_csi2_format {
