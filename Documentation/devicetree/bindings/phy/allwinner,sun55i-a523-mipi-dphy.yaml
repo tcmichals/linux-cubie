@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/phy/allwinner,sun55i-a523-mipi-dphy.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Allwinner A523 MIPI CSI-2 Receiver D-PHY
+
+maintainers:
+  - Nick Sl <335926735+nickslkr@users.noreply.github.com>
+  - Tim Michals <tcmichals@gmail.com>
+
+description:
+  The A523 has four MIPI CSI-2 receiver D-PHYs, one for each combo port,
+  and a combo-top register block shared by all of them. The node covers
+  the whole block. Its single PHY cell selects the D-PHY, from 0 to 3.
+  The D-PHYs are clocked through the VIN clock control unit, which is
+  set up by the CSI controller.
+
+properties:
+  compatible:
+    const: allwinner,sun55i-a523-mipi-dphy
+
+  reg:
+    description:
+      Combo-top registers, followed by the registers of D-PHY 0 to 3,
+      0x100 bytes each.
+    maxItems: 1
+
+  power-domains:
+    maxItems: 1
+
+  "#phy-cells":
+    const: 1
+
+  vcc-mcsi-supply:
+    description:
+      VCC-MCSI supply of the D-PHY block. It can be left out when the
+      supply is always on.
+
+required:
+  - compatible
+  - reg
+  - power-domains
+  - "#phy-cells"
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/power/allwinner,sun55i-a523-pck-600.h>
+
+    phy@5810000 {
+        compatible = "allwinner,sun55i-a523-mipi-dphy";
+        reg = <0x05810000 0x500>;
+        power-domains = <&pck600 PD_VI>;
+        #phy-cells = <1>;
+        vcc-mcsi-supply = <&reg_cldo1>;
+    };
+
+...
