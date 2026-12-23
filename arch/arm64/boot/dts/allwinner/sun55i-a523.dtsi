@@ -923,6 +923,140 @@
 			};
 		};
 
+		csi: csi@5800800 {
+			compatible = "allwinner,sun55i-a523-csi";
+			reg = <0x05800800 0x200>,
+			      <0x05820000 0x4000>,
+			      <0x05830000 0x1000>,
+			      <0x05800000 0x800>;
+			reg-names = "top", "parser", "dma", "ccu";
+			power-domains = <&pck600 PD_VI>;
+
+			interrupts = <GIC_SPI 122 IRQ_TYPE_LEVEL_HIGH>;
+
+			clocks = <&ccu CLK_BUS_CSI>,
+				 <&ccu CLK_CSI_TOP>,
+				 <&ccu CLK_MBUS_CSI>;
+			clock-names = "bus", "top", "mbus";
+
+			resets = <&ccu RST_BUS_CSI>;
+
+			status = "disabled";
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				csi_in: port@1 {
+					reg = <1>;
+				};
+			};
+		};
+
+		dphy: phy@5810000 {
+			compatible = "allwinner,sun55i-a523-mipi-dphy";
+			reg = <0x05810000 0x500>;
+			power-domains = <&pck600 PD_VI>;
+			#phy-cells = <1>;
+			status = "disabled";
+		};
+
+		mipi0: csi@5811000 {
+			compatible = "allwinner,sun55i-a523-mipi-csi2";
+			reg = <0x05811000 0x400>;
+			power-domains = <&pck600 PD_VI>;
+
+			phys = <&dphy 0>;
+			phy-names = "dphy";
+
+			status = "disabled";
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				mipi0_in: port@0 {
+					reg = <0>;
+				};
+
+				mipi0_out: port@1 {
+					reg = <1>;
+				};
+			};
+		};
+
+		mipi1: csi@5811400 {
+			compatible = "allwinner,sun55i-a523-mipi-csi2";
+			reg = <0x05811400 0x400>;
+			power-domains = <&pck600 PD_VI>;
+
+			phys = <&dphy 1>;
+			phy-names = "dphy";
+
+			status = "disabled";
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				mipi1_in: port@0 {
+					reg = <0>;
+				};
+
+				mipi1_out: port@1 {
+					reg = <1>;
+				};
+			};
+		};
+
+		mipi2: csi@5811800 {
+			compatible = "allwinner,sun55i-a523-mipi-csi2";
+			reg = <0x05811800 0x400>;
+			power-domains = <&pck600 PD_VI>;
+
+			phys = <&dphy 2>;
+			phy-names = "dphy";
+
+			status = "disabled";
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				mipi2_in: port@0 {
+					reg = <0>;
+				};
+
+				mipi2_out: port@1 {
+					reg = <1>;
+				};
+			};
+		};
+
+		mipi3: csi@5811c00 {
+			compatible = "allwinner,sun55i-a523-mipi-csi2";
+			reg = <0x05811c00 0x400>;
+			power-domains = <&pck600 PD_VI>;
+
+			phys = <&dphy 3>;
+			phy-names = "dphy";
+
+			status = "disabled";
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				mipi3_in: port@0 {
+					reg = <0>;
+				};
+
+				mipi3_out: port@1 {
+					reg = <1>;
+				};
+			};
+		};
+
 		ppu: power-controller@7001400 {
 			compatible = "allwinner,sun55i-a523-ppu";
 			reg = <0x07001400 0x400>;
