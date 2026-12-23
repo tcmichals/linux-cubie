@@ -9,6 +9,7 @@
 #include <linux/of.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 #include <linux/reset.h>
@@ -79,7 +80,7 @@ sun6i_mipi_csi2_format_find(u32 mbus_code)
 
 /* Controller */
 
-static void sun6i_mipi_csi2_enable(struct sun6i_mipi_csi2_device *csi2_dev)
+static void sun6i_a31_mipi_csi2_enable(struct sun6i_mipi_csi2_device *csi2_dev)
 {
 	struct regmap *regmap = csi2_dev->regmap;
 
@@ -87,7 +88,7 @@ static void sun6i_mipi_csi2_enable(struct sun6i_mipi_csi2_device *csi2_dev)
 			   SUN6I_MIPI_CSI2_CTL_EN, SUN6I_MIPI_CSI2_CTL_EN);
 }
 
-static void sun6i_mipi_csi2_disable(struct sun6i_mipi_csi2_device *csi2_dev)
+static void sun6i_a31_mipi_csi2_disable(struct sun6i_mipi_csi2_device *csi2_dev)
 {
 	struct regmap *regmap = csi2_dev->regmap;
 
@@ -95,8 +96,8 @@ static void sun6i_mipi_csi2_disable(struct sun6i_mipi_csi2_device *csi2_dev)
 			   SUN6I_MIPI_CSI2_CTL_EN, 0);
 }
 
-static void sun6i_mipi_csi2_configure(struct sun6i_mipi_csi2_device *csi2_dev,
-				      const struct v4l2_mbus_framefmt *mbus_format)
+static int sun6i_a31_mipi_csi2_configure(struct sun6i_mipi_csi2_device *csi2_dev,
+					 const struct v4l2_mbus_framefmt *mbus_format)
 {
 	struct regmap *regmap = csi2_dev->regmap;
 	unsigned int lanes_count =
@@ -107,7 +108,7 @@ static void sun6i_mipi_csi2_configure(struct sun6i_mipi_csi2_device *csi2_dev,
 
 	format = sun6i_mipi_csi2_format_find(mbus_format->code);
 	if (WARN_ON(!format))
-		return;
+		return -EINVAL;
 
 	/*
 	 * The enable flow in the Allwinner BSP is a bit different: the enable
@@ -163,6 +164,8 @@ static void sun6i_mipi_csi2_configure(struct sun6i_mipi_csi2_device *csi2_dev,
 
 	regmap_write(regmap, SUN6I_MIPI_CSI2_CH_INT_PD_REG,
 		     SUN6I_MIPI_CSI2_CH_INT_PD_CLEAR);
+
+	return 0;
 }
 
 /* V4L2 Subdev */
@@ -267,14 +270,18 @@ static int sun6i_mipi_csi2_s_stream(struct v4l2_subdev *subdev, int on)
 
 	/* Controller */
 
-	sun6i_mipi_csi2_configure(csi2_dev, mbus_format);
-	sun6i_mipi_csi2_enable(csi2_dev);
+	ret = csi2_dev->variant->configure(csi2_dev, mbus_format);
+	if (ret)
+		goto error_pm;
+
+	csi2_dev->variant->enable(csi2_dev);
 
 	/* D-PHY */
 
 	ret = phy_power_on(dphy);
 	if (ret) {
 		dev_err(dev, "failed to power on MIPI D-PHY\n");
+		csi2_dev->variant->disable(csi2_dev);
 		goto error_pm;
 	}
 
@@ -289,7 +296,7 @@ static int sun6i_mipi_csi2_s_stream(struct v4l2_subdev *subdev, int on)
 
 disable:
 	phy_power_off(dphy);
-	sun6i_mipi_csi2_disable(csi2_dev);
+	csi2_dev->variant->disable(csi2_dev);
 
 error_pm:
 	pm_runtime_put(dev);
@@ -588,8 +595,11 @@ static int sun6i_mipi_csi2_suspend(struct device *dev)
 {
 	struct sun6i_mipi_csi2_device *csi2_dev = dev_get_drvdata(dev);
 
-	clk_disable_unprepare(csi2_dev->clock_mod);
-	reset_control_assert(csi2_dev->reset);
+	if (csi2_dev->variant->has_mod_clock)
+		clk_disable_unprepare(csi2_dev->clock_mod);
+
+	if (csi2_dev->variant->has_reset)
+		reset_control_assert(csi2_dev->reset);
 
 	return 0;
 }
@@ -599,22 +609,27 @@ static int sun6i_mipi_csi2_resume(struct device *dev)
 	struct sun6i_mipi_csi2_device *csi2_dev = dev_get_drvdata(dev);
 	int ret;
 
-	ret = reset_control_deassert(csi2_dev->reset);
-	if (ret) {
-		dev_err(dev, "failed to deassert reset\n");
-		return ret;
+	if (csi2_dev->variant->has_reset) {
+		ret = reset_control_deassert(csi2_dev->reset);
+		if (ret) {
+			dev_err(dev, "failed to deassert reset\n");
+			return ret;
+		}
 	}
 
-	ret = clk_prepare_enable(csi2_dev->clock_mod);
-	if (ret) {
-		dev_err(dev, "failed to enable module clock\n");
-		goto error_reset;
+	if (csi2_dev->variant->has_mod_clock) {
+		ret = clk_prepare_enable(csi2_dev->clock_mod);
+		if (ret) {
+			dev_err(dev, "failed to enable module clock\n");
+			goto error_reset;
+		}
 	}
 
 	return 0;
 
 error_reset:
-	reset_control_assert(csi2_dev->reset);
+	if (csi2_dev->variant->has_reset)
+		reset_control_assert(csi2_dev->reset);
 
 	return ret;
 }
@@ -645,9 +660,14 @@ sun6i_mipi_csi2_resources_setup(struct sun6i_mipi_csi2_device *csi2_dev,
 	if (IS_ERR(io_base))
 		return PTR_ERR(io_base);
 
-	csi2_dev->regmap =
-		devm_regmap_init_mmio_clk(dev, "bus", io_base,
-					  &sun6i_mipi_csi2_regmap_config);
+	if (csi2_dev->variant->has_bus_clock)
+		csi2_dev->regmap =
+			devm_regmap_init_mmio_clk(dev, "bus", io_base,
+						  &sun6i_mipi_csi2_regmap_config);
+	else
+		csi2_dev->regmap =
+			devm_regmap_init_mmio(dev, io_base,
+					      &sun6i_mipi_csi2_regmap_config);
 	if (IS_ERR(csi2_dev->regmap)) {
 		dev_err(dev, "failed to init register map\n");
 		return PTR_ERR(csi2_dev->regmap);
@@ -655,25 +675,32 @@ sun6i_mipi_csi2_resources_setup(struct sun6i_mipi_csi2_device *csi2_dev,
 
 	/* Clock */
 
-	csi2_dev->clock_mod = devm_clk_get(dev, "mod");
-	if (IS_ERR(csi2_dev->clock_mod)) {
-		dev_err(dev, "failed to acquire mod clock\n");
-		return PTR_ERR(csi2_dev->clock_mod);
+	if (csi2_dev->variant->has_mod_clock) {
+		csi2_dev->clock_mod = devm_clk_get(dev, "mod");
+		if (IS_ERR(csi2_dev->clock_mod)) {
+			dev_err(dev, "failed to acquire mod clock\n");
+			return PTR_ERR(csi2_dev->clock_mod);
+		}
 	}
 
-	ret = clk_set_rate_exclusive(csi2_dev->clock_mod, 297000000);
-	if (ret) {
-		dev_err(dev, "failed to set mod clock rate\n");
-		return ret;
+	if (csi2_dev->variant->mod_rate) {
+		ret = clk_set_rate_exclusive(csi2_dev->clock_mod,
+					     csi2_dev->variant->mod_rate);
+		if (ret) {
+			dev_err(dev, "failed to set mod clock rate\n");
+			return ret;
+		}
 	}
 
 	/* Reset */
 
-	csi2_dev->reset = devm_reset_control_get_shared(dev, NULL);
-	if (IS_ERR(csi2_dev->reset)) {
-		dev_err(dev, "failed to get reset controller\n");
-		ret = PTR_ERR(csi2_dev->reset);
-		goto error_clock_rate_exclusive;
+	if (csi2_dev->variant->has_reset) {
+		csi2_dev->reset = devm_reset_control_get_shared(dev, NULL);
+		if (IS_ERR(csi2_dev->reset)) {
+			dev_err(dev, "failed to get reset controller\n");
+			ret = PTR_ERR(csi2_dev->reset);
+			goto error_clock_rate_exclusive;
+		}
 	}
 
 	/* D-PHY */
@@ -698,7 +725,8 @@ sun6i_mipi_csi2_resources_setup(struct sun6i_mipi_csi2_device *csi2_dev,
 	return 0;
 
 error_clock_rate_exclusive:
-	clk_rate_exclusive_put(csi2_dev->clock_mod);
+	if (csi2_dev->variant->mod_rate)
+		clk_rate_exclusive_put(csi2_dev->clock_mod);
 
 	return ret;
 }
@@ -708,7 +736,9 @@ sun6i_mipi_csi2_resources_cleanup(struct sun6i_mipi_csi2_device *csi2_dev)
 {
 	pm_runtime_disable(csi2_dev->dev);
 	phy_exit(csi2_dev->dphy);
-	clk_rate_exclusive_put(csi2_dev->clock_mod);
+
+	if (csi2_dev->variant->mod_rate)
+		clk_rate_exclusive_put(csi2_dev->clock_mod);
 }
 
 static int sun6i_mipi_csi2_probe(struct platform_device *platform_dev)
@@ -722,6 +752,10 @@ static int sun6i_mipi_csi2_probe(struct platform_device *platform_dev)
 		return -ENOMEM;
 
 	csi2_dev->dev = dev;
+	csi2_dev->variant = device_get_match_data(dev);
+	if (!csi2_dev->variant)
+		return -EINVAL;
+
 	platform_set_drvdata(platform_dev, csi2_dev);
 
 	ret = sun6i_mipi_csi2_resources_setup(csi2_dev, platform_dev);
@@ -749,8 +783,21 @@ static void sun6i_mipi_csi2_remove(struct platform_device *platform_dev)
 	sun6i_mipi_csi2_resources_cleanup(csi2_dev);
 }
 
+static const struct sun6i_mipi_csi2_variant sun6i_a31_mipi_csi2_variant = {
+	.configure	= sun6i_a31_mipi_csi2_configure,
+	.enable		= sun6i_a31_mipi_csi2_enable,
+	.disable	= sun6i_a31_mipi_csi2_disable,
+	.mod_rate	= 297000000,
+	.has_bus_clock	= true,
+	.has_mod_clock	= true,
+	.has_reset	= true,
+};
+
 static const struct of_device_id sun6i_mipi_csi2_of_match[] = {
-	{ .compatible	= "allwinner,sun6i-a31-mipi-csi2" },
+	{
+		.compatible	= "allwinner,sun6i-a31-mipi-csi2",
+		.data		= &sun6i_a31_mipi_csi2_variant,
+	},
 	{},
 };
 MODULE_DEVICE_TABLE(of, sun6i_mipi_csi2_of_match);
