@@ -421,7 +421,9 @@ static int sun6i_csi_bridge_s_stream(struct v4l2_subdev *subdev, int on)
 	state = v4l2_subdev_lock_and_get_active_state(subdev);
 
 	if (!on) {
-		v4l2_subdev_call(source_subdev, video, s_stream, 0);
+		if (!csi_dev->variant->source_stream_last)
+			v4l2_subdev_call(source_subdev, video, s_stream, 0);
+
 		ret = 0;
 		goto disable;
 	}
@@ -469,6 +471,9 @@ disable:
 		ops->irq_disable(csi_dev);
 
 	ops->bridge_disable(csi_dev);
+
+	if (!on && csi_dev->variant->source_stream_last)
+		v4l2_subdev_call(source_subdev, video, s_stream, 0);
 
 	pm_runtime_put(dev);
 

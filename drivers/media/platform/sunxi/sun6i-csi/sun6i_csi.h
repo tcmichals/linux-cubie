@@ -53,6 +53,7 @@ struct sun6i_csi_device {
 	bool				isp_available;
 
 	const struct sun6i_csi_variant	*variant;
+	void				*priv;
 };
 
 struct sun6i_csi_hw_ops {
@@ -80,7 +81,10 @@ struct sun6i_csi_hw_ops {
 struct sun6i_csi_variant {
 	unsigned long			clock_mod_rate;
 	const struct sun6i_csi_hw_ops	*hw_ops;
+	bool				source_stream_last;
 };
+
+extern const struct sun6i_csi_variant sun55i_a523_csi_variant;
 
 /* ISP */
 
