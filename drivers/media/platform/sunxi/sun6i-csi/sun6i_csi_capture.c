@@ -505,12 +505,25 @@ static void sun6i_csi_capture_state_complete(struct sun6i_csi_device *csi_dev)
 
 	spin_lock_irqsave(&state->lock, flags);
 
-	if (!state->pending)
+	/*
+	 * A frame starts: it gets the number of frames completed so far as
+	 * its sequence. Without a pending buffer, the DMA writes the new frame
+	 * over the current buffer again: the frame in it is lost because
+	 * userspace has not queued a buffer, which is counted apart from the
+	 * frames the hardware drops.
+	 */
+	if (!state->pending) {
+		state->no_buffer++;
+		if (state->current)
+			state->current->v4l2_buffer.sequence = state->sequence;
+		state->error = false;
 		goto complete;
+	}
 
 	state->complete = state->current;
 	state->current = state->pending;
 	state->pending = NULL;
+	state->current->v4l2_buffer.sequence = state->sequence;
 
 	if (state->complete) {
 		struct sun6i_csi_buffer *csi_buffer = state->complete;
@@ -518,12 +531,14 @@ static void sun6i_csi_capture_state_complete(struct sun6i_csi_device *csi_dev)
 			&csi_buffer->v4l2_buffer.vb2_buf;
 
 		vb2_buffer->timestamp = ktime_get_ns();
-		csi_buffer->v4l2_buffer.sequence = state->sequence;
 
-		vb2_buffer_done(vb2_buffer, VB2_BUF_STATE_DONE);
+		vb2_buffer_done(vb2_buffer, state->error ?
+				VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
 
 		state->complete = NULL;
 	}
+
+	state->error = false;
 
 complete:
 	spin_unlock_irqrestore(&state->lock, flags);
@@ -537,6 +552,38 @@ void sun6i_csi_capture_frame_done(struct sun6i_csi_device *csi_dev)
 	spin_lock_irqsave(&state->lock, flags);
 	state->sequence++;
 	spin_unlock_irqrestore(&state->lock, flags);
+}
+
+/*
+ * A DMA error hit the frame being captured: its buffer is returned with
+ * VB2_BUF_STATE_ERROR when it completes, as rp1-cfe does for frames with
+ * errors.
+ */
+void sun6i_csi_capture_frame_error(struct sun6i_csi_device *csi_dev)
+{
+	struct sun6i_csi_capture_state *state = &csi_dev->capture.state;
+	unsigned long flags;
+
+	spin_lock_irqsave(&state->lock, flags);
+	state->error = true;
+	spin_unlock_irqrestore(&state->lock, flags);
+}
+
+/*
+ * Whether the address of a buffer is programmed for the next frame. A frame
+ * that starts without one is counted in no_buffer when it starts.
+ */
+bool sun6i_csi_capture_buffer_pending(struct sun6i_csi_device *csi_dev)
+{
+	struct sun6i_csi_capture_state *state = &csi_dev->capture.state;
+	unsigned long flags;
+	bool pending;
+
+	spin_lock_irqsave(&state->lock, flags);
+	pending = state->pending;
+	spin_unlock_irqrestore(&state->lock, flags);
+
+	return pending;
 }
 
 void sun6i_csi_capture_sync(struct sun6i_csi_device *csi_dev)
@@ -610,6 +657,7 @@ static int sun6i_csi_capture_start_streaming(struct vb2_queue *queue,
 	int ret;
 
 	state->sequence = 0;
+	state->error = false;
 
 	ret = video_device_pipeline_alloc_start(video_dev);
 	if (ret < 0)

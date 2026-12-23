@@ -46,6 +46,10 @@ struct sun6i_csi_capture_state {
 	unsigned int			sequence;
 	bool				streaming;
 	bool				setup;
+	/* The frame being captured had a DMA error */
+	bool				error;
+	/* Frames that started with no buffer queued (debugfs) */
+	unsigned long			no_buffer;
 };
 
 struct sun6i_csi_capture {
@@ -82,6 +86,8 @@ void sun6i_csi_capture_state_update(struct sun6i_csi_device *csi_dev);
 
 void sun6i_csi_capture_sync(struct sun6i_csi_device *csi_dev);
 void sun6i_csi_capture_frame_done(struct sun6i_csi_device *csi_dev);
+void sun6i_csi_capture_frame_error(struct sun6i_csi_device *csi_dev);
+bool sun6i_csi_capture_buffer_pending(struct sun6i_csi_device *csi_dev);
 
 /* Capture */
 
