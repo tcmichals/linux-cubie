@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * OmniVision OV5647 camera module (Raspberry Pi camera v1, 2 lanes) on the
+ * camera connector of the Radxa Cubie A5E: MIPI0, captured by the A523 CSI.
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/gpio/gpio.h>
+
+&{/} {
+	/* The module has its own 25 MHz oscillator. */
+	cam_xclk: camera-clk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <25000000>;
+	};
+};
+
+&csi {
+	status = "okay";
+};
+
+&isp {
+	status = "okay";
+};
+
+&isp_in {
+	isp_in_csi: endpoint {
+		remote-endpoint = <&csi_out_isp>;
+	};
+};
+
+&csi_out {
+	csi_out_isp: endpoint {
+		remote-endpoint = <&isp_in_csi>;
+	};
+};
+
+&csi_in {
+	csi_in_mipi0: endpoint {
+		remote-endpoint = <&mipi0_out_csi>;
+	};
+};
+
+/*
+ * VCC-PK and the 1.8 V supply of the CSI-2 receiver. The vcc-pk-supply of
+ * the pin controller keeps it on.
+ */
+&dphy0 {
+	status = "okay";
+};
+
+&i2c4 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c4_pe_pins>;
+	status = "okay";
+
+	camera@36 {
+		compatible = "ovti,ov5647";
+		reg = <0x36>;
+		clocks = <&cam_xclk>;
+		pwdn-gpios = <&pio 4 8 GPIO_ACTIVE_HIGH>; /* PE8 */
+
+		/*
+		 * The module makes its own voltages from the 3.3 V
+		 * connector supply.
+		 */
+		avdd-supply = <&reg_bldo3>;
+		dovdd-supply = <&reg_bldo3>;
+		dvdd-supply = <&reg_bldo3>;
+
+		port {
+			ov5647_out: endpoint {
+				remote-endpoint = <&mipi0_in_ov5647>;
+				clock-noncontinuous;
+				data-lanes = <1 2>;
+			};
+		};
+	};
+};
+
+&mipi0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mipi0_2lane_pins>;
+	status = "okay";
+};
+
+&mipi0_in {
+	mipi0_in_ov5647: endpoint {
+		remote-endpoint = <&ov5647_out>;
+		data-lanes = <1 2>;
+	};
+};
+
+&mipi0_out {
+	mipi0_out_csi: endpoint {
+		remote-endpoint = <&csi_in_mipi0>;
+	};
+};
+
+&pio {
+	i2c4_pe_pins: i2c4-pe-pins {
+		pins = "PE13", "PE14";
+		function = "twi4";
+		allwinner,pinmux = <2>;
+		drive-strength = <20>;
+		bias-pull-up;
+	};
+
+	mipi0_2lane_pins: mipi0-2lane-pins {
+		pins = "PK0", "PK1", "PK2", "PK3", "PK4", "PK5";
+		function = "mcsia";
+		allwinner,pinmux = <2>;
+		drive-strength = <10>;
+	};
+};
