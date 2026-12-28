@@ -2,13 +2,19 @@
 /*
  * Copyright 2020-2022 Bootlin
  * Author: Paul Kocialkowski <paul.kocialkowski@bootlin.com>
+ * A523 combo-port base support: Nick Sl (github.com/nickslkr/orangepi-4a-imx219)
  */
 
+#include <linux/bitfield.h>
 #include <linux/clk.h>
+#include <linux/debugfs.h>
+#include <linux/interrupt.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 #include <linux/reset.h>
@@ -79,7 +85,7 @@ sun6i_mipi_csi2_format_find(u32 mbus_code)
 
 /* Controller */
 
-static void sun6i_mipi_csi2_enable(struct sun6i_mipi_csi2_device *csi2_dev)
+static void sun6i_a31_mipi_csi2_enable(struct sun6i_mipi_csi2_device *csi2_dev)
 {
 	struct regmap *regmap = csi2_dev->regmap;
 
@@ -87,7 +93,7 @@ static void sun6i_mipi_csi2_enable(struct sun6i_mipi_csi2_device *csi2_dev)
 			   SUN6I_MIPI_CSI2_CTL_EN, SUN6I_MIPI_CSI2_CTL_EN);
 }
 
-static void sun6i_mipi_csi2_disable(struct sun6i_mipi_csi2_device *csi2_dev)
+static void sun6i_a31_mipi_csi2_disable(struct sun6i_mipi_csi2_device *csi2_dev)
 {
 	struct regmap *regmap = csi2_dev->regmap;
 
@@ -95,7 +101,7 @@ static void sun6i_mipi_csi2_disable(struct sun6i_mipi_csi2_device *csi2_dev)
 			   SUN6I_MIPI_CSI2_CTL_EN, 0);
 }
 
-static void sun6i_mipi_csi2_configure(struct sun6i_mipi_csi2_device *csi2_dev)
+static int sun6i_a31_mipi_csi2_configure(struct sun6i_mipi_csi2_device *csi2_dev)
 {
 	struct regmap *regmap = csi2_dev->regmap;
 	unsigned int lanes_count =
@@ -107,7 +113,7 @@ static void sun6i_mipi_csi2_configure(struct sun6i_mipi_csi2_device *csi2_dev)
 
 	format = sun6i_mipi_csi2_format_find(mbus_format->code);
 	if (WARN_ON(!format))
-		return;
+		return -EINVAL;
 
 	/*
 	 * The enable flow in the Allwinner BSP is a bit different: the enable
@@ -163,6 +169,8 @@ static void sun6i_mipi_csi2_configure(struct sun6i_mipi_csi2_device *csi2_dev)
 
 	regmap_write(regmap, SUN6I_MIPI_CSI2_CH_INT_PD_REG,
 		     SUN6I_MIPI_CSI2_CH_INT_PD_CLEAR);
+
+	return 0;
 }
 
 /* V4L2 Subdev */
@@ -187,7 +195,9 @@ static int sun6i_mipi_csi2_s_stream(struct v4l2_subdev *subdev, int on)
 		return -ENODEV;
 
 	if (!on) {
-		v4l2_subdev_call(source_subdev, video, s_stream, 0);
+		if (!csi2_dev->variant->source_stream_last)
+			v4l2_subdev_call(source_subdev, video, s_stream, 0);
+
 		ret = 0;
 		goto disable;
 	}
@@ -260,8 +270,11 @@ static int sun6i_mipi_csi2_s_stream(struct v4l2_subdev *subdev, int on)
 
 	/* Controller */
 
-	sun6i_mipi_csi2_configure(csi2_dev);
-	sun6i_mipi_csi2_enable(csi2_dev);
+	ret = csi2_dev->variant->configure(csi2_dev);
+	if (ret)
+		goto error_pm;
+
+	csi2_dev->variant->enable(csi2_dev);
 
 	/* D-PHY */
 
@@ -281,7 +294,10 @@ static int sun6i_mipi_csi2_s_stream(struct v4l2_subdev *subdev, int on)
 
 disable:
 	phy_power_off(dphy);
-	sun6i_mipi_csi2_disable(csi2_dev);
+	csi2_dev->variant->disable(csi2_dev);
+
+	if (!on && csi2_dev->variant->source_stream_last)
+		v4l2_subdev_call(source_subdev, video, s_stream, 0);
 
 error_pm:
 	pm_runtime_put(dev);
@@ -316,11 +332,15 @@ static int sun6i_mipi_csi2_init_state(struct v4l2_subdev *subdev,
 
 	mutex_lock(lock);
 
-	mbus_format->code = sun6i_mipi_csi2_formats[0].mbus_code;
-	mbus_format->width = 640;
-	mbus_format->height = 480;
+	mbus_format->code = MEDIA_BUS_FMT_SGBRG10_1X10;
+	mbus_format->width = 1920;
+	mbus_format->height = 1080;
 
 	sun6i_mipi_csi2_mbus_format_prepare(mbus_format);
+
+	/* The source pad carries the sink format: give it the same default */
+	*v4l2_subdev_state_get_format(state, SUN6I_MIPI_CSI2_PAD_SOURCE) =
+		*mbus_format;
 
 	mutex_unlock(lock);
 
@@ -390,7 +410,38 @@ static const struct v4l2_subdev_pad_ops sun6i_mipi_csi2_pad_ops = {
 	.set_fmt	= sun6i_mipi_csi2_set_fmt,
 };
 
+static const char * const sun6i_mipi_csi2_error_names[] = {
+	"frame_sync_err", "line_sync_err", "ecc_warning", "ecc_err",
+	"checksum_err", "eot_err", "lane_fifo_overflow", "lane_no_valid",
+};
+
+static_assert(ARRAY_SIZE(sun6i_mipi_csi2_error_names) ==
+	      SUN6I_MIPI_CSI2_NUM_ERRORS);
+
+/* Non-zero error counters, as mipi_csis_log_counters() in imx-mipi-csis */
+static int sun6i_mipi_csi2_log_status(struct v4l2_subdev *subdev)
+{
+	struct sun6i_mipi_csi2_device *csi2_dev = v4l2_get_subdevdata(subdev);
+	unsigned long flags;
+	unsigned int i;
+
+	spin_lock_irqsave(&csi2_dev->irq_lock, flags);
+	for (i = 0; i < SUN6I_MIPI_CSI2_NUM_ERRORS; i++)
+		if (csi2_dev->errors[i])
+			dev_info(csi2_dev->dev, "%s: %lu\n",
+				 sun6i_mipi_csi2_error_names[i],
+				 csi2_dev->errors[i]);
+	spin_unlock_irqrestore(&csi2_dev->irq_lock, flags);
+
+	return 0;
+}
+
+static const struct v4l2_subdev_core_ops sun6i_mipi_csi2_core_ops = {
+	.log_status	= sun6i_mipi_csi2_log_status,
+};
+
 static const struct v4l2_subdev_ops sun6i_mipi_csi2_subdev_ops = {
+	.core	= &sun6i_mipi_csi2_core_ops,
 	.video	= &sun6i_mipi_csi2_video_ops,
 	.pad	= &sun6i_mipi_csi2_pad_ops,
 };
@@ -504,6 +555,11 @@ static int sun6i_mipi_csi2_bridge_setup(struct sun6i_mipi_csi2_device *csi2_dev)
 
 	mutex_init(&bridge->lock);
 
+	bridge->mbus_format.code = MEDIA_BUS_FMT_SGBRG10_1X10;
+	bridge->mbus_format.width = 1920;
+	bridge->mbus_format.height = 1080;
+	sun6i_mipi_csi2_mbus_format_prepare(&bridge->mbus_format);
+
 	/* V4L2 Subdev */
 
 	v4l2_subdev_init(subdev, &sun6i_mipi_csi2_subdev_ops);
@@ -588,8 +644,11 @@ static int sun6i_mipi_csi2_suspend(struct device *dev)
 {
 	struct sun6i_mipi_csi2_device *csi2_dev = dev_get_drvdata(dev);
 
-	clk_disable_unprepare(csi2_dev->clock_mod);
-	reset_control_assert(csi2_dev->reset);
+	if (csi2_dev->variant->has_mod_clock)
+		clk_disable_unprepare(csi2_dev->clock_mod);
+
+	if (csi2_dev->variant->has_reset)
+		reset_control_assert(csi2_dev->reset);
 
 	return 0;
 }
@@ -599,22 +658,27 @@ static int sun6i_mipi_csi2_resume(struct device *dev)
 	struct sun6i_mipi_csi2_device *csi2_dev = dev_get_drvdata(dev);
 	int ret;
 
-	ret = reset_control_deassert(csi2_dev->reset);
-	if (ret) {
-		dev_err(dev, "failed to deassert reset\n");
-		return ret;
+	if (csi2_dev->variant->has_reset) {
+		ret = reset_control_deassert(csi2_dev->reset);
+		if (ret) {
+			dev_err(dev, "failed to deassert reset\n");
+			return ret;
+		}
 	}
 
-	ret = clk_prepare_enable(csi2_dev->clock_mod);
-	if (ret) {
-		dev_err(dev, "failed to enable module clock\n");
-		goto error_reset;
+	if (csi2_dev->variant->has_mod_clock) {
+		ret = clk_prepare_enable(csi2_dev->clock_mod);
+		if (ret) {
+			dev_err(dev, "failed to enable module clock\n");
+			goto error_reset;
+		}
 	}
 
 	return 0;
 
 error_reset:
-	reset_control_assert(csi2_dev->reset);
+	if (csi2_dev->variant->has_reset)
+		reset_control_assert(csi2_dev->reset);
 
 	return ret;
 }
@@ -637,6 +701,7 @@ sun6i_mipi_csi2_resources_setup(struct sun6i_mipi_csi2_device *csi2_dev,
 {
 	struct device *dev = csi2_dev->dev;
 	void __iomem *io_base;
+	unsigned int i;
 	int ret;
 
 	/* Registers */
@@ -645,9 +710,14 @@ sun6i_mipi_csi2_resources_setup(struct sun6i_mipi_csi2_device *csi2_dev,
 	if (IS_ERR(io_base))
 		return PTR_ERR(io_base);
 
-	csi2_dev->regmap =
-		devm_regmap_init_mmio_clk(dev, "bus", io_base,
-					  &sun6i_mipi_csi2_regmap_config);
+	if (csi2_dev->variant->has_bus_clock)
+		csi2_dev->regmap =
+			devm_regmap_init_mmio_clk(dev, "bus", io_base,
+						  &sun6i_mipi_csi2_regmap_config);
+	else
+		csi2_dev->regmap =
+			devm_regmap_init_mmio(dev, io_base,
+					     &sun6i_mipi_csi2_regmap_config);
 	if (IS_ERR(csi2_dev->regmap)) {
 		dev_err(dev, "failed to init register map\n");
 		return PTR_ERR(csi2_dev->regmap);
@@ -655,33 +725,40 @@ sun6i_mipi_csi2_resources_setup(struct sun6i_mipi_csi2_device *csi2_dev,
 
 	/* Clock */
 
-	csi2_dev->clock_mod = devm_clk_get(dev, "mod");
-	if (IS_ERR(csi2_dev->clock_mod)) {
-		dev_err(dev, "failed to acquire mod clock\n");
-		return PTR_ERR(csi2_dev->clock_mod);
+	if (csi2_dev->variant->has_mod_clock) {
+		csi2_dev->clock_mod = devm_clk_get(dev, "mod");
+		if (IS_ERR(csi2_dev->clock_mod)) {
+			dev_err(dev, "failed to acquire mod clock\n");
+			return PTR_ERR(csi2_dev->clock_mod);
+		}
 	}
 
-	ret = clk_set_rate_exclusive(csi2_dev->clock_mod, 297000000);
-	if (ret) {
-		dev_err(dev, "failed to set mod clock rate\n");
-		return ret;
+	if (csi2_dev->variant->mod_rate) {
+		ret = clk_set_rate_exclusive(csi2_dev->clock_mod,
+					     csi2_dev->variant->mod_rate);
+		if (ret) {
+			dev_err(dev, "failed to set mod clock rate\n");
+			return ret;
+		}
 	}
 
 	/* Reset */
 
-	csi2_dev->reset = devm_reset_control_get_shared(dev, NULL);
-	if (IS_ERR(csi2_dev->reset)) {
-		dev_err(dev, "failed to get reset controller\n");
-		ret = PTR_ERR(csi2_dev->reset);
-		goto error_clock_rate_exclusive;
+	if (csi2_dev->variant->has_reset) {
+		csi2_dev->reset = devm_reset_control_get_shared(dev, NULL);
+		if (IS_ERR(csi2_dev->reset)) {
+			dev_err(dev, "failed to get reset controller\n");
+			ret = PTR_ERR(csi2_dev->reset);
+			goto error_clock_rate_exclusive;
+		}
 	}
 
 	/* D-PHY */
 
 	csi2_dev->dphy = devm_phy_get(dev, "dphy");
 	if (IS_ERR(csi2_dev->dphy)) {
-		dev_err(dev, "failed to get MIPI D-PHY\n");
-		ret = PTR_ERR(csi2_dev->dphy);
+		ret = dev_err_probe(dev, PTR_ERR(csi2_dev->dphy),
+				    "failed to get MIPI D-PHY\n");
 		goto error_clock_rate_exclusive;
 	}
 
@@ -691,14 +768,46 @@ sun6i_mipi_csi2_resources_setup(struct sun6i_mipi_csi2_device *csi2_dev,
 		goto error_clock_rate_exclusive;
 	}
 
+	/* Error interrupt, optional and shared by the combo ports */
+
+	spin_lock_init(&csi2_dev->irq_lock);
+	csi2_dev->irq = -ENXIO;
+	if (csi2_dev->variant->irq_handler) {
+		csi2_dev->irq = platform_get_irq_optional(platform_dev, 0);
+		if (csi2_dev->irq > 0) {
+			ret = devm_request_irq(dev, csi2_dev->irq,
+					       csi2_dev->variant->irq_handler,
+					       IRQF_SHARED, dev_name(dev),
+					       csi2_dev);
+			if (ret) {
+				dev_err_probe(dev, ret, "failed to request IRQ\n");
+				goto error_phy;
+			}
+		} else if (csi2_dev->irq != -ENXIO) {
+			ret = csi2_dev->irq;
+			goto error_phy;
+		}
+
+		/* Error counters for tests, as rkisp1-debug.c */
+		csi2_dev->debugfs_dir = debugfs_create_dir(dev_name(dev), NULL);
+		for (i = 0; i < SUN6I_MIPI_CSI2_NUM_ERRORS; i++)
+			debugfs_create_ulong(sun6i_mipi_csi2_error_names[i], 0444,
+					     csi2_dev->debugfs_dir,
+					     &csi2_dev->errors[i]);
+	}
+
 	/* Runtime PM */
 
 	pm_runtime_enable(dev);
 
 	return 0;
 
+error_phy:
+	phy_exit(csi2_dev->dphy);
+
 error_clock_rate_exclusive:
-	clk_rate_exclusive_put(csi2_dev->clock_mod);
+	if (csi2_dev->variant->mod_rate)
+		clk_rate_exclusive_put(csi2_dev->clock_mod);
 
 	return ret;
 }
@@ -706,9 +815,12 @@ error_clock_rate_exclusive:
 static void
 sun6i_mipi_csi2_resources_cleanup(struct sun6i_mipi_csi2_device *csi2_dev)
 {
+	debugfs_remove_recursive(csi2_dev->debugfs_dir);
 	pm_runtime_disable(csi2_dev->dev);
 	phy_exit(csi2_dev->dphy);
-	clk_rate_exclusive_put(csi2_dev->clock_mod);
+
+	if (csi2_dev->variant->mod_rate)
+		clk_rate_exclusive_put(csi2_dev->clock_mod);
 }
 
 static int sun6i_mipi_csi2_probe(struct platform_device *platform_dev)
@@ -722,6 +834,10 @@ static int sun6i_mipi_csi2_probe(struct platform_device *platform_dev)
 		return -ENOMEM;
 
 	csi2_dev->dev = dev;
+	csi2_dev->variant = device_get_match_data(dev);
+	if (!csi2_dev->variant)
+		return -EINVAL;
+
 	platform_set_drvdata(platform_dev, csi2_dev);
 
 	ret = sun6i_mipi_csi2_resources_setup(csi2_dev, platform_dev);
@@ -749,8 +865,262 @@ static void sun6i_mipi_csi2_remove(struct platform_device *platform_dev)
 	sun6i_mipi_csi2_resources_cleanup(csi2_dev);
 }
 
+/*
+ * A733 MIPI CSI-2 lane mapping:
+ * - Port 0 (MCSIA, 0x05811000, PK0..PK9):  4 native lanes -> 0, 1, 2, 3
+ * - Port 1 (MCSIB, 0x05811400, PK10..PK19): 4 native lanes -> 4, 5, 6, 7
+ * - Port 2 (MCSIC, 0x05811800, PK20..PK25): 2 native lanes -> 8, 9
+ */
+static const u8 sun55i_a523_mipi_csi2_lane_map[SUN55I_A523_MIPI_CSI2_PORT_COUNT][4] = {
+	{ 0, 1, 2, 3 },
+	{ 4, 5, 6, 7 },
+	{ 8, 9, 0, 0 },
+};
+
+static int
+sun55i_a523_mipi_csi2_port_id(struct sun6i_mipi_csi2_device *csi2_dev)
+{
+	struct resource resource;
+	resource_size_t offset;
+	int ret;
+
+	ret = of_address_to_resource(csi2_dev->dev->of_node, 0, &resource);
+	if (ret)
+		return ret;
+
+	if (resource.start < SUN55I_A523_MIPI_CSI2_PORT_BASE)
+		return -EINVAL;
+
+	offset = resource.start - SUN55I_A523_MIPI_CSI2_PORT_BASE;
+	if (offset % SUN55I_A523_MIPI_CSI2_PORT_STRIDE)
+		return -EINVAL;
+
+	offset /= SUN55I_A523_MIPI_CSI2_PORT_STRIDE;
+	if (offset >= SUN55I_A523_MIPI_CSI2_PORT_COUNT)
+		return -EINVAL;
+
+	return offset;
+}
+
+/*
+ * CSI-2 protocol and lane errors. The CSI_CMB interrupt is shared by all
+ * combo ports, so each port only looks at its own pending registers, and
+ * only while it streams: the port registers have no clock otherwise.
+ */
+static irqreturn_t sun55i_a523_mipi_csi2_irq(int irq, void *data)
+{
+	struct sun6i_mipi_csi2_device *csi2_dev = data;
+	struct regmap *regmap = csi2_dev->regmap;
+	u32 pending, lane;
+	unsigned int i;
+
+	spin_lock(&csi2_dev->irq_lock);
+
+	if (!csi2_dev->irq_active) {
+		spin_unlock(&csi2_dev->irq_lock);
+		return IRQ_NONE;
+	}
+
+	regmap_read(regmap, SUN55I_A523_MIPI_CSI2_MIPI_CH0_INT_PD_REG, &pending);
+	regmap_read(regmap, SUN55I_A523_MIPI_CSI2_LANE_ERR_INT_PD_REG, &lane);
+	pending &= SUN55I_A523_MIPI_CSI2_INT_ERRORS;
+	if (!pending && !lane) {
+		spin_unlock(&csi2_dev->irq_lock);
+		return IRQ_NONE;
+	}
+
+	regmap_write(regmap, SUN55I_A523_MIPI_CSI2_MIPI_CH0_INT_PD_REG, pending);
+	regmap_write(regmap, SUN55I_A523_MIPI_CSI2_LANE_ERR_INT_PD_REG, lane);
+
+	/* errors[0..5]: bits 7..12, errors[6]: lane FIFO, errors[7]: no valid */
+	for (i = 0; i < 6; i++)
+		if (pending & BIT(7 + i))
+			csi2_dev->errors[i]++;
+	if (lane & SUN55I_A523_MIPI_CSI2_LANE_FIFO_OVERFLOW)
+		csi2_dev->errors[6]++;
+	if (lane & SUN55I_A523_MIPI_CSI2_LANE_ACT_NO_VLD)
+		csi2_dev->errors[7]++;
+
+	spin_unlock(&csi2_dev->irq_lock);
+
+	dev_dbg_ratelimited(csi2_dev->dev, "CSI-2 errors 0x%08x lanes 0x%08x\n",
+			    pending, lane);
+
+	return IRQ_HANDLED;
+}
+
+static void
+sun55i_a523_mipi_csi2_enable(struct sun6i_mipi_csi2_device *csi2_dev)
+{
+	struct regmap *regmap = csi2_dev->regmap;
+	unsigned long flags;
+
+	regmap_update_bits(regmap, SUN55I_A523_MIPI_CSI2_PORT_CTL_REG,
+			   SUN55I_A523_MIPI_CSI2_PORT_CTL_EN,
+			   SUN55I_A523_MIPI_CSI2_PORT_CTL_EN);
+
+	if (csi2_dev->irq <= 0)
+		return;
+
+	spin_lock_irqsave(&csi2_dev->irq_lock, flags);
+	regmap_write(regmap, SUN55I_A523_MIPI_CSI2_MIPI_CH0_INT_PD_REG,
+		     SUN55I_A523_MIPI_CSI2_INT_ERRORS);
+	regmap_write(regmap, SUN55I_A523_MIPI_CSI2_LANE_ERR_INT_PD_REG,
+		     SUN55I_A523_MIPI_CSI2_LANE_FIFO_OVERFLOW |
+		     SUN55I_A523_MIPI_CSI2_LANE_ACT_NO_VLD);
+	regmap_write(regmap, SUN55I_A523_MIPI_CSI2_MIPI_CH0_INT_EN_REG,
+		     SUN55I_A523_MIPI_CSI2_INT_ERRORS);
+	regmap_write(regmap, SUN55I_A523_MIPI_CSI2_LANE_ERR_INT_EN_REG,
+		     SUN55I_A523_MIPI_CSI2_LANE_FIFO_OVERFLOW |
+		     SUN55I_A523_MIPI_CSI2_LANE_ACT_NO_VLD);
+	csi2_dev->irq_active = true;
+	spin_unlock_irqrestore(&csi2_dev->irq_lock, flags);
+}
+
+static void
+sun55i_a523_mipi_csi2_disable(struct sun6i_mipi_csi2_device *csi2_dev)
+{
+	struct regmap *regmap = csi2_dev->regmap;
+	unsigned long flags;
+
+	if (csi2_dev->irq > 0) {
+		spin_lock_irqsave(&csi2_dev->irq_lock, flags);
+		csi2_dev->irq_active = false;
+		regmap_write(regmap, SUN55I_A523_MIPI_CSI2_MIPI_CH0_INT_EN_REG, 0);
+		regmap_write(regmap, SUN55I_A523_MIPI_CSI2_LANE_ERR_INT_EN_REG, 0);
+		spin_unlock_irqrestore(&csi2_dev->irq_lock, flags);
+		synchronize_irq(csi2_dev->irq);
+	}
+
+	regmap_update_bits(regmap, SUN55I_A523_MIPI_CSI2_PORT_CTL_REG,
+			   SUN55I_A523_MIPI_CSI2_PORT_CTL_EN, 0);
+}
+
+static bool two_data;
+module_param(two_data, bool, 0644);
+MODULE_PARM_DESC(two_data,
+		 "Enable TWO_DATA (2 pixels/valid) for 3/4-lane A523/A733 MIPI CSI-2 (default: false)");
+
+static int
+sun55i_a523_mipi_csi2_configure(struct sun6i_mipi_csi2_device *csi2_dev)
+{
+	struct v4l2_mbus_framefmt *mbus_format =
+		&csi2_dev->bridge.mbus_format;
+	unsigned int lanes_count =
+		csi2_dev->bridge.endpoint.bus.mipi_csi2.num_data_lanes;
+	const struct sun6i_mipi_csi2_format *format;
+	const u8 *lane_map;
+	u32 lane_map_value = 0;
+	unsigned int lane;
+	int port_id;
+
+	format = sun6i_mipi_csi2_format_find(mbus_format->code);
+	if (WARN_ON(!format))
+		return -EINVAL;
+
+	port_id = sun55i_a523_mipi_csi2_port_id(csi2_dev);
+	if (port_id < 0) {
+		dev_err(csi2_dev->dev,
+			"invalid A523 MIPI CSI-2 port address\n");
+		return port_id;
+	}
+
+	if (!lanes_count ||
+	    lanes_count > ARRAY_SIZE(sun55i_a523_mipi_csi2_lane_map[0]) ||
+	    (port_id == 2 && lanes_count > 2)) {
+		dev_err(csi2_dev->dev,
+			"invalid lane count %u for A523 MIPI CSI-2 port %d\n",
+			lanes_count, port_id);
+		return -EINVAL;
+	}
+
+	lane_map = sun55i_a523_mipi_csi2_lane_map[port_id];
+
+	for (lane = 0; lane < lanes_count; lane++)
+		lane_map_value |= lane_map[lane] << (lane * 4);
+
+	regmap_write(csi2_dev->regmap,
+		     SUN55I_A523_MIPI_CSI2_LANE_MAP0_REG,
+		     lane_map_value);
+
+	/*
+	 * SUN55IW3 writes the actual lane count into LANE_NUM.
+	 * One virtual channel is encoded as CHANNEL_NUM = 0.
+	 * OUT_NUM = 1 corresponds to the vendor TWO_DATA setting for 3/4 lanes;
+	 * 1 and 2 lanes use ONE_DATA (OUT_NUM = 0).
+	 */
+	regmap_update_bits(csi2_dev->regmap,
+			   SUN55I_A523_MIPI_CSI2_PORT_CTL_REG,
+			   SUN55I_A523_MIPI_CSI2_PORT_CTL_LANE_NUM |
+			   SUN55I_A523_MIPI_CSI2_PORT_CTL_CHANNEL_NUM |
+			   SUN55I_A523_MIPI_CSI2_PORT_CTL_OUT_NUM,
+			   FIELD_PREP(
+				SUN55I_A523_MIPI_CSI2_PORT_CTL_LANE_NUM,
+				lanes_count) |
+			   ((two_data && lanes_count > 2) ?
+			    SUN55I_A523_MIPI_CSI2_PORT_CTL_OUT_NUM : 0));
+
+	/*
+	 * Match cmb_port_mipi_cfg(): unpack enabled, packet-header
+	 * bit order zero. YUV sequence is zero; it is irrelevant to RAW.
+	 */
+	regmap_update_bits(csi2_dev->regmap,
+			   SUN55I_A523_MIPI_CSI2_MIPI_CFG_REG,
+			   SUN55I_A523_MIPI_CSI2_MIPI_CFG_UNPACK_EN |
+			   SUN55I_A523_MIPI_CSI2_MIPI_CFG_PH_BITORD |
+			   SUN55I_A523_MIPI_CSI2_MIPI_CFG_YUV_SEQ,
+			   SUN55I_A523_MIPI_CSI2_MIPI_CFG_UNPACK_EN);
+
+	/* VC0 and the CSI-2 datatype associated with the mbus format. */
+	regmap_write(csi2_dev->regmap,
+		     SUN55I_A523_MIPI_CSI2_MIPI_DI_REG,
+		     FIELD_PREP(SUN55I_A523_MIPI_CSI2_MIPI_DI_CH0_DT,
+				format->data_type));
+
+	/*
+	 * Match cmb_port_mipi_ch_trigger_en(..., 0, 1).
+	 * SRC_IS_FIELD remains clear for progressive capture.
+	 */
+	regmap_write(csi2_dev->regmap,
+		     SUN55I_A523_MIPI_CSI2_MIPI_DI_TRIG_REG,
+		     SUN55I_A523_MIPI_CSI2_MIPI_TRIG_FS |
+		     SUN55I_A523_MIPI_CSI2_MIPI_TRIG_FE |
+		     SUN55I_A523_MIPI_CSI2_MIPI_TRIG_LS |
+		     SUN55I_A523_MIPI_CSI2_MIPI_TRIG_LE |
+		     SUN55I_A523_MIPI_CSI2_MIPI_TRIG_YUV |
+		     SUN55I_A523_MIPI_CSI2_MIPI_TRIG_RGB |
+		     SUN55I_A523_MIPI_CSI2_MIPI_TRIG_RAW);
+
+	return 0;
+}
+
+static const struct sun6i_mipi_csi2_variant sun6i_a31_mipi_csi2_variant = {
+	.configure      = sun6i_a31_mipi_csi2_configure,
+	.enable         = sun6i_a31_mipi_csi2_enable,
+	.disable        = sun6i_a31_mipi_csi2_disable,
+	.mod_rate       = 297000000,
+	.has_bus_clock  = true,
+	.has_mod_clock  = true,
+	.has_reset      = true,
+};
+
+static const struct sun6i_mipi_csi2_variant sun55i_a523_mipi_csi2_variant = {
+	.irq_handler		= sun55i_a523_mipi_csi2_irq,
+	.configure		= sun55i_a523_mipi_csi2_configure,
+	.enable			= sun55i_a523_mipi_csi2_enable,
+	.disable		= sun55i_a523_mipi_csi2_disable,
+	.source_stream_last	= true,
+};
+
 static const struct of_device_id sun6i_mipi_csi2_of_match[] = {
-	{ .compatible	= "allwinner,sun6i-a31-mipi-csi2" },
+	{
+		.compatible     = "allwinner,sun6i-a31-mipi-csi2",
+		.data           = &sun6i_a31_mipi_csi2_variant,
+	},
+	{
+		.compatible     = "allwinner,sun55i-a523-mipi-csi2",
+		.data           = &sun55i_a523_mipi_csi2_variant,
+	},
 	{},
 };
 MODULE_DEVICE_TABLE(of, sun6i_mipi_csi2_of_match);
@@ -766,6 +1136,6 @@ static struct platform_driver sun6i_mipi_csi2_platform_driver = {
 };
 module_platform_driver(sun6i_mipi_csi2_platform_driver);
 
-MODULE_DESCRIPTION("Allwinner A31 MIPI CSI-2 Controller Driver");
+MODULE_DESCRIPTION("Allwinner MIPI CSI-2 Controller Driver");
 MODULE_AUTHOR("Paul Kocialkowski <paul.kocialkowski@bootlin.com>");
 MODULE_LICENSE("GPL");

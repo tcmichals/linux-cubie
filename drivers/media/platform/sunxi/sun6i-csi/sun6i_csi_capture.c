@@ -329,9 +329,8 @@ static bool sun6i_csi_capture_format_match(u32 pixelformat, u32 mbus_code)
 
 /* Capture */
 
-static void
-sun6i_csi_capture_buffer_configure(struct sun6i_csi_device *csi_dev,
-				   struct sun6i_csi_buffer *csi_buffer)
+void sun6i_csi_capture_buffer_configure(struct sun6i_csi_device *csi_dev,
+					 struct sun6i_csi_buffer *csi_buffer)
 {
 	struct regmap *regmap = csi_dev->regmap;
 	const struct v4l2_format_info *info;
@@ -489,7 +488,7 @@ void sun6i_csi_capture_state_update(struct sun6i_csi_device *csi_dev)
 	csi_buffer = list_first_entry(&state->queue, struct sun6i_csi_buffer,
 				      list);
 
-	sun6i_csi_capture_buffer_configure(csi_dev, csi_buffer);
+	csi_dev->variant->hw_ops->buffer_configure(csi_dev, csi_buffer);
 
 	list_del(&csi_buffer->list);
 
@@ -506,12 +505,25 @@ static void sun6i_csi_capture_state_complete(struct sun6i_csi_device *csi_dev)
 
 	spin_lock_irqsave(&state->lock, flags);
 
-	if (!state->pending)
+	/*
+	 * A frame starts: it gets the number of frames completed so far as
+	 * its sequence. Without a pending buffer, the DMA writes the new frame
+	 * over the current buffer again: the frame in it is lost because
+	 * userspace has not queued a buffer, which is counted apart from the
+	 * frames the hardware drops.
+	 */
+	if (!state->pending) {
+		state->no_buffer++;
+		if (state->current)
+			state->current->v4l2_buffer.sequence = state->sequence;
+		state->error = false;
 		goto complete;
+	}
 
 	state->complete = state->current;
 	state->current = state->pending;
 	state->pending = NULL;
+	state->current->v4l2_buffer.sequence = state->sequence;
 
 	if (state->complete) {
 		struct sun6i_csi_buffer *csi_buffer = state->complete;
@@ -519,12 +531,14 @@ static void sun6i_csi_capture_state_complete(struct sun6i_csi_device *csi_dev)
 			&csi_buffer->v4l2_buffer.vb2_buf;
 
 		vb2_buffer->timestamp = ktime_get_ns();
-		csi_buffer->v4l2_buffer.sequence = state->sequence;
 
-		vb2_buffer_done(vb2_buffer, VB2_BUF_STATE_DONE);
+		vb2_buffer_done(vb2_buffer, state->error ?
+				VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
 
 		state->complete = NULL;
 	}
+
+	state->error = false;
 
 complete:
 	spin_unlock_irqrestore(&state->lock, flags);
@@ -538,6 +552,38 @@ void sun6i_csi_capture_frame_done(struct sun6i_csi_device *csi_dev)
 	spin_lock_irqsave(&state->lock, flags);
 	state->sequence++;
 	spin_unlock_irqrestore(&state->lock, flags);
+}
+
+/*
+ * A DMA error hit the frame being captured: its buffer is returned with
+ * VB2_BUF_STATE_ERROR when it completes, as rp1-cfe does for frames with
+ * errors.
+ */
+void sun6i_csi_capture_frame_error(struct sun6i_csi_device *csi_dev)
+{
+	struct sun6i_csi_capture_state *state = &csi_dev->capture.state;
+	unsigned long flags;
+
+	spin_lock_irqsave(&state->lock, flags);
+	state->error = true;
+	spin_unlock_irqrestore(&state->lock, flags);
+}
+
+/*
+ * Whether the address of a buffer is programmed for the next frame. A frame
+ * that starts without one is counted in no_buffer when it starts.
+ */
+bool sun6i_csi_capture_buffer_pending(struct sun6i_csi_device *csi_dev)
+{
+	struct sun6i_csi_capture_state *state = &csi_dev->capture.state;
+	unsigned long flags;
+	bool pending;
+
+	spin_lock_irqsave(&state->lock, flags);
+	pending = state->pending;
+	spin_unlock_irqrestore(&state->lock, flags);
+
+	return pending;
 }
 
 void sun6i_csi_capture_sync(struct sun6i_csi_device *csi_dev)
@@ -611,6 +657,7 @@ static int sun6i_csi_capture_start_streaming(struct vb2_queue *queue,
 	int ret;
 
 	state->sequence = 0;
+	state->error = false;
 
 	ret = video_device_pipeline_alloc_start(video_dev);
 	if (ret < 0)
@@ -935,7 +982,8 @@ static int sun6i_csi_capture_link_validate(struct media_link *link)
 
 	if (format_info->pixel_enc == V4L2_PIXEL_ENC_YUV) {
 		if (bridge_format->input_format != SUN6I_CSI_INPUT_FMT_YUV420 &&
-		    bridge_format->input_format != SUN6I_CSI_INPUT_FMT_YUV422)
+		    bridge_format->input_format != SUN6I_CSI_INPUT_FMT_YUV422 &&
+		    bridge_format->input_format != SUN6I_CSI_INPUT_FMT_RAW)
 			goto invalid;
 
 		/* YUV420 input can't produce YUV422 output. */
@@ -944,8 +992,9 @@ static int sun6i_csi_capture_link_validate(struct media_link *link)
 			goto invalid;
 	}
 
-	/* With raw input mode, we need a 1:1 match between input and output. */
-	if (bridge_format->input_format == SUN6I_CSI_INPUT_FMT_RAW ||
+	/* With raw input mode for Bayer capture, we need a 1:1 match between input and output. */
+	if ((bridge_format->input_format == SUN6I_CSI_INPUT_FMT_RAW &&
+	     format_info->pixel_enc == V4L2_PIXEL_ENC_BAYER) ||
 	    capture_format->input_format_raw) {
 		match = sun6i_csi_capture_format_match(pixelformat, mbus_code);
 		if (!match)
@@ -1023,9 +1072,9 @@ int sun6i_csi_capture_setup(struct sun6i_csi_device *csi_dev)
 	/* V4L2 Format */
 
 	format->type = queue->type;
-	pix_format->pixelformat = sun6i_csi_capture_formats[0].pixelformat;
-	pix_format->width = 1280;
-	pix_format->height = 720;
+	pix_format->pixelformat = V4L2_PIX_FMT_SGBRG10;
+	pix_format->width = 1920;
+	pix_format->height = 1080;
 	pix_format->field = V4L2_FIELD_NONE;
 
 	sun6i_csi_capture_format_prepare(format);
