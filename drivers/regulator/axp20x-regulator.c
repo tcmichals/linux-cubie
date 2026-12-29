@@ -143,6 +143,7 @@
 #define AXP717_DCDC3_NUM_VOLTAGES	103
 #define AXP717_DCDC_V_OUT_MASK		GENMASK(6, 0)
 #define AXP717_LDO_V_OUT_MASK		GENMASK(4, 0)
+#define AXP717_PWROFF_EN_LDO_OCP	BIT(3)
 #define AXP717_BOOST_V_OUT_MASK		GENMASK(7, 4)
 
 #define AXP803_PWR_OUT_DCDC1_MASK	BIT_MASK(0)
@@ -371,8 +372,8 @@
 		.ops		= &axp20x_ops,					\
 	}
 
-#define AXP_DESC(_family, _id, _match, _supply, _min, _max, _step, _vreg,	\
-		 _vmask, _ereg, _emask)						\
+#define AXP_DESC_OPS(_family, _id, _match, _supply, _min, _max, _step, _vreg,	\
+		     _vmask, _ereg, _emask, _ops)				\
 	[_family##_##_id] = {							\
 		.name		= (_match),					\
 		.supply_name	= (_supply),					\
@@ -388,8 +389,17 @@
 		.vsel_mask	= (_vmask),					\
 		.enable_reg	= (_ereg),					\
 		.enable_mask	= (_emask),					\
-		.ops		= &axp20x_ops,					\
+		.ops		= (_ops),					\
 	}
+
+#define AXP_DESC(_family, _id, _match, _supply, _min, _max, _step, _vreg,	\
+		 _vmask, _ereg, _emask)						\
+	AXP_DESC_OPS(_family, _id, _match, _supply, _min, _max, _step, _vreg,	\
+		     _vmask, _ereg, _emask, &axp20x_ops)
+
+#define AXP717_DESC_LDO(_id, _match, _supply, _vreg, _ereg, _emask)		\
+	AXP_DESC_OPS(AXP717, _id, _match, _supply, 500, 3500, 100, _vreg,	\
+		     AXP717_LDO_V_OUT_MASK, _ereg, _emask, &axp717_ldo_ops)
 
 #define AXP_DESC_SW(_family, _id, _match, _supply, _ereg, _emask)		\
 	[_family##_##_id] = {							\
@@ -588,6 +598,35 @@ static const struct regulator_ops axp20x_ops = {
 	.disable		= regulator_disable_regmap,
 	.is_enabled		= regulator_is_enabled_regmap,
 	.set_ramp_delay		= axp20x_set_ramp_delay,
+};
+
+/*
+ * The AXP717 has one enable bit for all ALDO, BLDO and CLDO outputs. When it is
+ * set, over current (typically 500 mA) on any of them powers off the whole PMIC.
+ */
+static int axp717_set_over_current_protection(struct regulator_dev *rdev,
+					      int lim_uA, int severity,
+					      bool enable)
+{
+	if (severity != REGULATOR_SEVERITY_PROT || !enable)
+		return -EOPNOTSUPP;
+
+	/* The limit is fixed */
+	if (lim_uA)
+		return -EINVAL;
+
+	return regmap_set_bits(rdev->regmap, AXP717_PWROFF_EN,
+			       AXP717_PWROFF_EN_LDO_OCP);
+}
+
+static const struct regulator_ops axp717_ldo_ops = {
+	.set_voltage_sel	= regulator_set_voltage_sel_regmap,
+	.get_voltage_sel	= regulator_get_voltage_sel_regmap,
+	.list_voltage		= regulator_list_voltage_linear,
+	.enable			= regulator_enable_regmap,
+	.disable		= regulator_disable_regmap,
+	.is_enabled		= regulator_is_enabled_regmap,
+	.set_over_current_protection = axp717_set_over_current_protection,
 };
 
 static const struct regulator_ops axp20x_ops_sw = {
@@ -802,42 +841,30 @@ static const struct regulator_desc axp717_regulators[] = {
 	AXP_DESC(AXP717, DCDC4, "dcdc4", "vin4", 1000, 3700, 100,
 		 AXP717_DCDC4_CONTROL, AXP717_DCDC_V_OUT_MASK,
 		 AXP717_DCDC_OUTPUT_CONTROL, BIT(3)),
-	AXP_DESC(AXP717, ALDO1, "aldo1", "aldoin", 500, 3500, 100,
-		 AXP717_ALDO1_CONTROL, AXP717_LDO_V_OUT_MASK,
-		 AXP717_LDO0_OUTPUT_CONTROL, BIT(0)),
-	AXP_DESC(AXP717, ALDO2, "aldo2", "aldoin", 500, 3500, 100,
-		 AXP717_ALDO2_CONTROL, AXP717_LDO_V_OUT_MASK,
-		 AXP717_LDO0_OUTPUT_CONTROL, BIT(1)),
-	AXP_DESC(AXP717, ALDO3, "aldo3", "aldoin", 500, 3500, 100,
-		 AXP717_ALDO3_CONTROL, AXP717_LDO_V_OUT_MASK,
-		 AXP717_LDO0_OUTPUT_CONTROL, BIT(2)),
-	AXP_DESC(AXP717, ALDO4, "aldo4", "aldoin", 500, 3500, 100,
-		 AXP717_ALDO4_CONTROL, AXP717_LDO_V_OUT_MASK,
-		 AXP717_LDO0_OUTPUT_CONTROL, BIT(3)),
-	AXP_DESC(AXP717, BLDO1, "bldo1", "bldoin", 500, 3500, 100,
-		 AXP717_BLDO1_CONTROL, AXP717_LDO_V_OUT_MASK,
-		 AXP717_LDO0_OUTPUT_CONTROL, BIT(4)),
-	AXP_DESC(AXP717, BLDO2, "bldo2", "bldoin", 500, 3500, 100,
-		 AXP717_BLDO2_CONTROL, AXP717_LDO_V_OUT_MASK,
-		 AXP717_LDO0_OUTPUT_CONTROL, BIT(5)),
-	AXP_DESC(AXP717, BLDO3, "bldo3", "bldoin", 500, 3500, 100,
-		 AXP717_BLDO3_CONTROL, AXP717_LDO_V_OUT_MASK,
-		 AXP717_LDO0_OUTPUT_CONTROL, BIT(6)),
-	AXP_DESC(AXP717, BLDO4, "bldo4", "bldoin", 500, 3500, 100,
-		 AXP717_BLDO4_CONTROL, AXP717_LDO_V_OUT_MASK,
-		 AXP717_LDO0_OUTPUT_CONTROL, BIT(7)),
-	AXP_DESC(AXP717, CLDO1, "cldo1", "cldoin", 500, 3500, 100,
-		 AXP717_CLDO1_CONTROL, AXP717_LDO_V_OUT_MASK,
-		 AXP717_LDO1_OUTPUT_CONTROL, BIT(0)),
-	AXP_DESC(AXP717, CLDO2, "cldo2", "cldoin", 500, 3500, 100,
-		 AXP717_CLDO2_CONTROL, AXP717_LDO_V_OUT_MASK,
-		 AXP717_LDO1_OUTPUT_CONTROL, BIT(1)),
-	AXP_DESC(AXP717, CLDO3, "cldo3", "cldoin", 500, 3500, 100,
-		 AXP717_CLDO3_CONTROL, AXP717_LDO_V_OUT_MASK,
-		 AXP717_LDO1_OUTPUT_CONTROL, BIT(2)),
-	AXP_DESC(AXP717, CLDO4, "cldo4", "cldoin", 500, 3500, 100,
-		 AXP717_CLDO4_CONTROL, AXP717_LDO_V_OUT_MASK,
-		 AXP717_LDO1_OUTPUT_CONTROL, BIT(3)),
+	AXP717_DESC_LDO(ALDO1, "aldo1", "aldoin", AXP717_ALDO1_CONTROL,
+			AXP717_LDO0_OUTPUT_CONTROL, BIT(0)),
+	AXP717_DESC_LDO(ALDO2, "aldo2", "aldoin", AXP717_ALDO2_CONTROL,
+			AXP717_LDO0_OUTPUT_CONTROL, BIT(1)),
+	AXP717_DESC_LDO(ALDO3, "aldo3", "aldoin", AXP717_ALDO3_CONTROL,
+			AXP717_LDO0_OUTPUT_CONTROL, BIT(2)),
+	AXP717_DESC_LDO(ALDO4, "aldo4", "aldoin", AXP717_ALDO4_CONTROL,
+			AXP717_LDO0_OUTPUT_CONTROL, BIT(3)),
+	AXP717_DESC_LDO(BLDO1, "bldo1", "bldoin", AXP717_BLDO1_CONTROL,
+			AXP717_LDO0_OUTPUT_CONTROL, BIT(4)),
+	AXP717_DESC_LDO(BLDO2, "bldo2", "bldoin", AXP717_BLDO2_CONTROL,
+			AXP717_LDO0_OUTPUT_CONTROL, BIT(5)),
+	AXP717_DESC_LDO(BLDO3, "bldo3", "bldoin", AXP717_BLDO3_CONTROL,
+			AXP717_LDO0_OUTPUT_CONTROL, BIT(6)),
+	AXP717_DESC_LDO(BLDO4, "bldo4", "bldoin", AXP717_BLDO4_CONTROL,
+			AXP717_LDO0_OUTPUT_CONTROL, BIT(7)),
+	AXP717_DESC_LDO(CLDO1, "cldo1", "cldoin", AXP717_CLDO1_CONTROL,
+			AXP717_LDO1_OUTPUT_CONTROL, BIT(0)),
+	AXP717_DESC_LDO(CLDO2, "cldo2", "cldoin", AXP717_CLDO2_CONTROL,
+			AXP717_LDO1_OUTPUT_CONTROL, BIT(1)),
+	AXP717_DESC_LDO(CLDO3, "cldo3", "cldoin", AXP717_CLDO3_CONTROL,
+			AXP717_LDO1_OUTPUT_CONTROL, BIT(2)),
+	AXP717_DESC_LDO(CLDO4, "cldo4", "cldoin", AXP717_CLDO4_CONTROL,
+			AXP717_LDO1_OUTPUT_CONTROL, BIT(3)),
 	AXP_DESC(AXP717, CPUSLDO, "cpusldo", "vin1", 500, 1400, 50,
 		 AXP717_CPUSLDO_CONTROL, AXP717_LDO_V_OUT_MASK,
 		 AXP717_LDO1_OUTPUT_CONTROL, BIT(4)),
