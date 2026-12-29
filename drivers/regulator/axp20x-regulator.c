@@ -145,6 +145,8 @@
 #define AXP717_LDO_V_OUT_MASK		GENMASK(4, 0)
 #define AXP717_BOOST_V_OUT_MASK		GENMASK(7, 4)
 
+#define AXP8191_PWROFF_EN2_LDO_OCP	BIT(2)
+
 #define AXP803_PWR_OUT_DCDC1_MASK	BIT_MASK(0)
 #define AXP803_PWR_OUT_DCDC2_MASK	BIT_MASK(1)
 #define AXP803_PWR_OUT_DCDC3_MASK	BIT_MASK(2)
@@ -371,8 +373,8 @@
 		.ops		= &axp20x_ops,					\
 	}
 
-#define AXP_DESC(_family, _id, _match, _supply, _min, _max, _step, _vreg,	\
-		 _vmask, _ereg, _emask)						\
+#define AXP_DESC_OPS(_family, _id, _match, _supply, _min, _max, _step, _vreg,	\
+		     _vmask, _ereg, _emask, _ops)				\
 	[_family##_##_id] = {							\
 		.name		= (_match),					\
 		.supply_name	= (_supply),					\
@@ -388,8 +390,18 @@
 		.vsel_mask	= (_vmask),					\
 		.enable_reg	= (_ereg),					\
 		.enable_mask	= (_emask),					\
-		.ops		= &axp20x_ops,					\
+		.ops		= (_ops),					\
 	}
+
+#define AXP_DESC(_family, _id, _match, _supply, _min, _max, _step, _vreg,	\
+		 _vmask, _ereg, _emask)						\
+	AXP_DESC_OPS(_family, _id, _match, _supply, _min, _max, _step, _vreg,	\
+		     _vmask, _ereg, _emask, &axp20x_ops)
+
+#define AXP8191_DESC_LDO(_id, _match, _supply, _min, _max, _step, _vreg,	\
+			 _vmask, _ereg, _emask)					\
+	AXP_DESC_OPS(AXP8191, _id, _match, _supply, _min, _max, _step, _vreg,	\
+		     _vmask, _ereg, _emask, &axp8191_ldo_ops)
 
 #define AXP_DESC_SW(_family, _id, _match, _supply, _ereg, _emask)		\
 	[_family##_##_id] = {							\
@@ -588,6 +600,35 @@ static const struct regulator_ops axp20x_ops = {
 	.disable		= regulator_disable_regmap,
 	.is_enabled		= regulator_is_enabled_regmap,
 	.set_ramp_delay		= axp20x_set_ramp_delay,
+};
+
+/*
+ * The AXP8191 has one enable bit for all LDO outputs. When it is set, over
+ * current on any of them powers off the whole PMIC.
+ */
+static int axp8191_set_over_current_protection(struct regulator_dev *rdev,
+					       int lim_uA, int severity,
+					       bool enable)
+{
+	if (severity != REGULATOR_SEVERITY_PROT || !enable)
+		return -EOPNOTSUPP;
+
+	/* The limit is fixed */
+	if (lim_uA)
+		return -EINVAL;
+
+	return regmap_set_bits(rdev->regmap, AXP8191_PWROFF_EN2,
+			       AXP8191_PWROFF_EN2_LDO_OCP);
+}
+
+static const struct regulator_ops axp8191_ldo_ops = {
+	.set_voltage_sel	= regulator_set_voltage_sel_regmap,
+	.get_voltage_sel	= regulator_get_voltage_sel_regmap,
+	.list_voltage		= regulator_list_voltage_linear,
+	.enable			= regulator_enable_regmap,
+	.disable		= regulator_disable_regmap,
+	.is_enabled		= regulator_is_enabled_regmap,
+	.set_over_current_protection = axp8191_set_over_current_protection,
 };
 
 static const struct regulator_ops axp20x_ops_sw = {
@@ -1370,90 +1411,90 @@ static const struct regulator_desc axp8191_regulators[] = {
 		    AXP8191_DCDC_CTL2, BIT(3)),
 	AXP_DESC_SW(AXP8191, DC1SW2, "dc1sw2", "swin",
 		    AXP8191_DCDC_CTL2, BIT(4)),
-	AXP_DESC(AXP8191, ALDO1, "aldo1", "aldoin", 500, 3400, 100,
-		 AXP8191_ALDO1OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL1, BIT(0)),
-	AXP_DESC(AXP8191, ALDO2, "aldo2", "aldoin", 500, 3400, 100,
-		 AXP8191_ALDO2OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL1, BIT(1)),
-	AXP_DESC(AXP8191, ALDO3, "aldo3", "aldoin", 500, 3400, 100,
-		 AXP8191_ALDO3OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL1, BIT(2)),
-	AXP_DESC(AXP8191, ALDO4, "aldo4", "aldoin", 500, 3400, 100,
-		 AXP8191_ALDO4OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL1, BIT(3)),
-	AXP_DESC(AXP8191, ALDO5, "aldo5", "aldoin", 500, 3400, 100,
-		 AXP8191_ALDO5OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL1, BIT(4)),
-	AXP_DESC(AXP8191, ALDO6, "aldo6", "aldoin", 500, 3400, 100,
-		 AXP8191_ALDO6OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL1, BIT(5)),
-	AXP_DESC(AXP8191, BLDO1, "bldo1", "bldoin", 500, 3400, 100,
-		 AXP8191_BLDO1OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL1, BIT(6)),
-	AXP_DESC(AXP8191, BLDO2, "bldo2", "bldoin", 500, 3400, 100,
-		 AXP8191_BLDO2OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL1, BIT(7)),
-	AXP_DESC(AXP8191, BLDO3, "bldo3", "bldoin", 500, 3400, 100,
-		 AXP8191_BLDO3OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL2, BIT(0)),
-	AXP_DESC(AXP8191, BLDO4, "bldo4", "bldoin", 500, 3400, 100,
-		 AXP8191_BLDO4OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL2, BIT(1)),
-	AXP_DESC(AXP8191, BLDO5, "bldo5", "bldoin", 500, 3400, 100,
-		 AXP8191_BLDO5OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL2, BIT(2)),
-	AXP_DESC(AXP8191, CLDO1, "cldo1", "cldoin", 500, 3400, 100,
-		 AXP8191_CLDO1OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL2, BIT(3)),
-	AXP_DESC(AXP8191, CLDO2, "cldo2", "cldoin", 500, 3400, 100,
-		 AXP8191_CLDO2OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL2, BIT(4)),
-	AXP_DESC(AXP8191, CLDO3, "cldo3", "cldoin", 500, 3400, 100,
-		 AXP8191_CLDO3OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL2, BIT(5)),
-	AXP_DESC(AXP8191, CLDO4, "cldo4", "cldoin", 500, 3400, 100,
-		 AXP8191_CLDO4OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL2, BIT(6)),
-	AXP_DESC(AXP8191, CLDO5, "cldo5", "cldoin", 500, 3400, 100,
-		 AXP8191_CLDO5OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL2, BIT(7)),
-	AXP_DESC(AXP8191, DLDO1, "dldo1", "dldoin", 500, 3400, 100,
-		 AXP8191_DLDO1OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL3, BIT(0)),
-	AXP_DESC(AXP8191, DLDO2, "dldo2", "dldoin", 500, 3400, 100,
-		 AXP8191_DLDO2OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL3, BIT(1)),
-	AXP_DESC(AXP8191, DLDO3, "dldo3", "dldoin", 500, 3400, 100,
-		 AXP8191_DLDO3OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL3, BIT(2)),
-	AXP_DESC(AXP8191, DLDO4, "dldo4", "dldoin", 500, 3400, 100,
-		 AXP8191_DLDO4OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL3, BIT(3)),
-	AXP_DESC(AXP8191, DLDO5, "dldo5", "dldoin", 500, 3400, 100,
-		 AXP8191_DLDO5OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL3, BIT(4)),
-	AXP_DESC(AXP8191, DLDO6, "dldo6", "dldoin", 500, 3400, 100,
-		 AXP8191_DLDO6OUT_VOL, GENMASK(4, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL3, BIT(5)),
-	AXP_DESC(AXP8191, ELDO1, "eldo1", "eldoin", 500, 1500, 25,
-		 AXP8191_ELDO1OUT_VOL, GENMASK(5, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL3, BIT(6)),
-	AXP_DESC(AXP8191, ELDO2, "eldo2", "eldoin", 500, 1500, 25,
-		 AXP8191_ELDO2OUT_VOL, GENMASK(5, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL3, BIT(7)),
-	AXP_DESC(AXP8191, ELDO3, "eldo3", "eldoin", 500, 1500, 25,
-		 AXP8191_ELDO3OUT_VOL, GENMASK(5, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL4, BIT(0)),
-	AXP_DESC(AXP8191, ELDO4, "eldo4", "eldoin", 500, 1500, 25,
-		 AXP8191_ELDO4OUT_VOL, GENMASK(5, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL4, BIT(1)),
-	AXP_DESC(AXP8191, ELDO5, "eldo5", "eldoin", 500, 1500, 25,
-		 AXP8191_ELDO5OUT_VOL, GENMASK(5, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL4, BIT(2)),
-	AXP_DESC(AXP8191, ELDO6, "eldo6", "eldoin", 500, 1500, 25,
-		 AXP8191_ELDO6OUT_VOL, GENMASK(5, 0),
-		 AXP8191_LDO_POWER_ON_OFF_CTL4, BIT(3)),
+	AXP8191_DESC_LDO(ALDO1, "aldo1", "aldoin", 500, 3400, 100,
+			 AXP8191_ALDO1OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL1, BIT(0)),
+	AXP8191_DESC_LDO(ALDO2, "aldo2", "aldoin", 500, 3400, 100,
+			 AXP8191_ALDO2OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL1, BIT(1)),
+	AXP8191_DESC_LDO(ALDO3, "aldo3", "aldoin", 500, 3400, 100,
+			 AXP8191_ALDO3OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL1, BIT(2)),
+	AXP8191_DESC_LDO(ALDO4, "aldo4", "aldoin", 500, 3400, 100,
+			 AXP8191_ALDO4OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL1, BIT(3)),
+	AXP8191_DESC_LDO(ALDO5, "aldo5", "aldoin", 500, 3400, 100,
+			 AXP8191_ALDO5OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL1, BIT(4)),
+	AXP8191_DESC_LDO(ALDO6, "aldo6", "aldoin", 500, 3400, 100,
+			 AXP8191_ALDO6OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL1, BIT(5)),
+	AXP8191_DESC_LDO(BLDO1, "bldo1", "bldoin", 500, 3400, 100,
+			 AXP8191_BLDO1OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL1, BIT(6)),
+	AXP8191_DESC_LDO(BLDO2, "bldo2", "bldoin", 500, 3400, 100,
+			 AXP8191_BLDO2OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL1, BIT(7)),
+	AXP8191_DESC_LDO(BLDO3, "bldo3", "bldoin", 500, 3400, 100,
+			 AXP8191_BLDO3OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL2, BIT(0)),
+	AXP8191_DESC_LDO(BLDO4, "bldo4", "bldoin", 500, 3400, 100,
+			 AXP8191_BLDO4OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL2, BIT(1)),
+	AXP8191_DESC_LDO(BLDO5, "bldo5", "bldoin", 500, 3400, 100,
+			 AXP8191_BLDO5OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL2, BIT(2)),
+	AXP8191_DESC_LDO(CLDO1, "cldo1", "cldoin", 500, 3400, 100,
+			 AXP8191_CLDO1OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL2, BIT(3)),
+	AXP8191_DESC_LDO(CLDO2, "cldo2", "cldoin", 500, 3400, 100,
+			 AXP8191_CLDO2OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL2, BIT(4)),
+	AXP8191_DESC_LDO(CLDO3, "cldo3", "cldoin", 500, 3400, 100,
+			 AXP8191_CLDO3OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL2, BIT(5)),
+	AXP8191_DESC_LDO(CLDO4, "cldo4", "cldoin", 500, 3400, 100,
+			 AXP8191_CLDO4OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL2, BIT(6)),
+	AXP8191_DESC_LDO(CLDO5, "cldo5", "cldoin", 500, 3400, 100,
+			 AXP8191_CLDO5OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL2, BIT(7)),
+	AXP8191_DESC_LDO(DLDO1, "dldo1", "dldoin", 500, 3400, 100,
+			 AXP8191_DLDO1OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL3, BIT(0)),
+	AXP8191_DESC_LDO(DLDO2, "dldo2", "dldoin", 500, 3400, 100,
+			 AXP8191_DLDO2OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL3, BIT(1)),
+	AXP8191_DESC_LDO(DLDO3, "dldo3", "dldoin", 500, 3400, 100,
+			 AXP8191_DLDO3OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL3, BIT(2)),
+	AXP8191_DESC_LDO(DLDO4, "dldo4", "dldoin", 500, 3400, 100,
+			 AXP8191_DLDO4OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL3, BIT(3)),
+	AXP8191_DESC_LDO(DLDO5, "dldo5", "dldoin", 500, 3400, 100,
+			 AXP8191_DLDO5OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL3, BIT(4)),
+	AXP8191_DESC_LDO(DLDO6, "dldo6", "dldoin", 500, 3400, 100,
+			 AXP8191_DLDO6OUT_VOL, GENMASK(4, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL3, BIT(5)),
+	AXP8191_DESC_LDO(ELDO1, "eldo1", "eldoin", 500, 1500, 25,
+			 AXP8191_ELDO1OUT_VOL, GENMASK(5, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL3, BIT(6)),
+	AXP8191_DESC_LDO(ELDO2, "eldo2", "eldoin", 500, 1500, 25,
+			 AXP8191_ELDO2OUT_VOL, GENMASK(5, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL3, BIT(7)),
+	AXP8191_DESC_LDO(ELDO3, "eldo3", "eldoin", 500, 1500, 25,
+			 AXP8191_ELDO3OUT_VOL, GENMASK(5, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL4, BIT(0)),
+	AXP8191_DESC_LDO(ELDO4, "eldo4", "eldoin", 500, 1500, 25,
+			 AXP8191_ELDO4OUT_VOL, GENMASK(5, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL4, BIT(1)),
+	AXP8191_DESC_LDO(ELDO5, "eldo5", "eldoin", 500, 1500, 25,
+			 AXP8191_ELDO5OUT_VOL, GENMASK(5, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL4, BIT(2)),
+	AXP8191_DESC_LDO(ELDO6, "eldo6", "eldoin", 500, 1500, 25,
+			 AXP8191_ELDO6OUT_VOL, GENMASK(5, 0),
+			 AXP8191_LDO_POWER_ON_OFF_CTL4, BIT(3)),
 	AXP_DESC_FIXED(AXP8191, RTCLDO, "rtcldo", "vin1", 1800),
 };
 
