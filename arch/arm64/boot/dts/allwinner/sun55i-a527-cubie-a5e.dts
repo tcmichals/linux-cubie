@@ -212,6 +212,7 @@
 				regulator-min-microvolt = <1800000>;
 				regulator-max-microvolt = <1800000>;
 				regulator-name = "vcc-pe";
+				regulator-over-current-protection;
 			};
 
 			reg_aldo3: aldo3 {
@@ -220,6 +221,7 @@
 				regulator-min-microvolt = <3300000>;
 				regulator-max-microvolt = <3300000>;
 				regulator-name = "vcc-pl-usb";
+				regulator-over-current-protection;
 			};
 
 			reg_aldo4: aldo4 {
@@ -227,12 +229,14 @@
 				regulator-min-microvolt = <1800000>;
 				regulator-max-microvolt = <1800000>;
 				regulator-name = "vcc-pll-dxco-avcc";
+				regulator-over-current-protection;
 			};
 
 			reg_bldo1: bldo1 {
 				regulator-min-microvolt = <1800000>;
 				regulator-max-microvolt = <1800000>;
 				regulator-name = "vcc-pg-iowifi";
+				regulator-over-current-protection;
 			};
 
 			reg_bldo2: bldo2 {
@@ -240,12 +244,14 @@
 				regulator-min-microvolt = <1800000>;
 				regulator-max-microvolt = <1800000>;
 				regulator-name = "vcc-pm-lpddr4";
+				regulator-over-current-protection;
 			};
 
 			reg_bldo3: bldo3 {
 				regulator-min-microvolt = <3300000>;
 				regulator-max-microvolt = <3300000>;
 				regulator-name = "vcc-mipi-cam";
+				regulator-over-current-protection;
 			};
 
 			reg_bldo4: bldo4 {
@@ -256,6 +262,7 @@
 				regulator-min-microvolt = <1800000>;
 				regulator-max-microvolt = <1800000>;
 				regulator-name = "vcc-pc-and-their-dog";
+				regulator-over-current-protection;
 			};
 
 			reg_cldo2: cldo2 {
@@ -268,12 +275,14 @@
 				regulator-min-microvolt = <3300000>;
 				regulator-max-microvolt = <3300000>;
 				regulator-name = "vcc-io-mmc-spi-ana";
+				regulator-over-current-protection;
 			};
 
 			reg_cldo4: cldo4 {
 				regulator-min-microvolt = <3300000>;
 				regulator-max-microvolt = <3300000>;
 				regulator-name = "vcc-pj-phy";
+				regulator-over-current-protection;
 				/* enough time for the PHY to fully power on */
 				regulator-enable-ramp-delay = <150000>;
 			};
