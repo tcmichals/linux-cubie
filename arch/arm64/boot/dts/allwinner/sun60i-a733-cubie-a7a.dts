@@ -265,6 +265,14 @@
 				regulator-max-microvolt = <1160000>;
 				regulator-always-on;
 			};
+
+			reg_cldo3: cldo3 {
+				regulator-name = "vdd18-dram";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-always-on;
+				regulator-over-current-protection;
+			};
 		};
 	};
 };
